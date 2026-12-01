@@ -1,0 +1,46 @@
+# Gradle
+.gradle/
+build/
+**/build/
+.kotlin/
+
+# Local config (contains your SDK path - machine specific)
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+captures/
+.navigation/
+.externalNativeBuild/
+.cxx/
+
+# Generated files
+bin/
+gen/
+out/
+
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+output.json
+output-metadata.json
+
+# Signing keys - NEVER commit these
+*.jks
+*.keystore
+keystore.properties
+
+# Secrets
+google-services.json
+.env
+
+# Logs
+*.log
+
+# macOS
+.DS_Store
