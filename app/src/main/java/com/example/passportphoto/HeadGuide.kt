@@ -143,7 +143,8 @@ fun DrawScope.drawFramingGuide(spec: PhotoSpec, ok: Boolean = false) {
 fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
     val w = size.width; val h = size.height
     val skin = Color(0xFFE2B48C); val skinShade = Color(0xFFCC9A72)
-    val hair = Color(0xFF3B2A20); val shirt = Color(0xFF5B7290); val feature = Color(0xFF2B2B2B)
+    val hair = Color(0xFF3B2A20); val feature = Color(0xFF2B2B2B)
+    val shirt = if (look.whiteShirt) Color(0xFFF7F7F7) else Color(0xFF5B7290)
     val hairTop = h * spec.ovalTop
     val chin = h * spec.chin
     val eyeY = h * (1f - (spec.eyeMin + spec.eyeMax) / 2f)   // middle of the allowed eye range
@@ -164,6 +165,7 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
         if (look.shadow) drawOval(Color.Black.copy(alpha = 0.18f), Offset(w * 0.40f, hairTop + h * 0.03f), Size(w * 0.44f, h * 0.62f))
         // Shoulders and neck.
         drawRoundRect(shirt, Offset(w * 0.10f, h * 0.80f), Size(w * 0.80f, h * 0.30f), CornerRadius(w * 0.18f))
+        if (look.whiteShirt) drawRoundRect(Color(0xFFCFCFCF), Offset(w * 0.10f, h * 0.80f), Size(w * 0.80f, h * 0.30f), CornerRadius(w * 0.18f), style = Stroke(w * 0.006f))
         drawRect(skinShade, Offset(w * 0.44f, chin - h * 0.04f), Size(w * 0.12f, h * 0.15f))
 
         rotate(look.tilt, Offset(w * 0.5f, chin)) {

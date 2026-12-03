@@ -16,6 +16,7 @@ data class Look(
     val glasses: Boolean = false,
     val hat: Boolean = false,
     val headphones: Boolean = false,
+    val whiteShirt: Boolean = false,    // blends into a white background
 )
 
 data class GuideCard(val good: Boolean, val title: String, val look: Look = Look())
@@ -33,6 +34,9 @@ object Sections { const val SETUP = "setup"; const val POSE = "pose"; const val 
 
 data class PhotoSpec(
     val name: String,
+    val smileAllowed: Boolean,      // false: the camera asks for a neutral expression
+    val whiteBgNote: String,        // shown behind the ⓘ next to the white-background switch
+    val digitalNote: String,        // subtitle of the "Digital photo" card on the Save screen
     val sizeLabel: String,          // printed on the diagram's dimension lines
     val summary: String,            // one line under the start-screen diagram
     val headMin: Float, val headMax: Float,   // chin to top of hair
@@ -56,6 +60,10 @@ data class PhotoSpec(
 // Head 1–1⅜ in of 2 in = 50–69%; eyes 1⅛–1⅜ in from the bottom = 56–69%.
 val US_PASSPORT = PhotoSpec(
     name = "US passport",
+    smileAllowed = true,
+    whiteBgNote = "The State Department rejects photos changed with software, filters, or AI, and hasn’t clearly said " +
+        "whether background replacement is allowed. A real white wall is the safest choice.",
+    digitalNote = "For online renewal. Square JPEG, up to 1200 px.",
     sizeLabel = "2 in",
     summary = "2 × 2 in · plain white background · no glasses",
     headMin = 0.50f, headMax = 0.69f,
@@ -127,3 +135,94 @@ val US_PASSPORT = PhotoSpec(
         ),
     ),
 )
+
+// Indian passport applied for abroad, through an Indian mission or VFS (e.g. VFS USA).
+// Source: VFS USA "Checklist – Fresh Passport" PDF (photo specifications section), checked Dec 2026:
+//   2 identical photos, 51 × 51 mm (2 × 2 in), preferably white background, taken within 6 months, shoulders visible,
+//   no glasses, no flash reflection, coloured shirt to stand out from the white background, good light on the face.
+// Embassy of India, Buenos Aires photo guidelines (2014 PDF): neutral expression, eyes open, no hair over the face,
+//   head coverings must not hide the face, no photos from ordinary printers.
+// NOT CONFIRMED: head size. The checklist gives none and the embassy page contradicts itself ("face 70–80% of the
+//   photo, or one inch"). We reuse the US 50–69% / 56–69% ranges, which put a ~1 inch face in the frame.
+// Applications made inside India (Passport Seva) may use a different, non-square size; not supported yet.
+val INDIA_PASSPORT_ABROAD = PhotoSpec(
+    name = "Indian passport (abroad)",
+    smileAllowed = false,
+    whiteBgNote = "Altered photos can be rejected, and Indian missions haven’t said whether background replacement is " +
+        "allowed. A real white wall is the safest choice.",
+    digitalNote = "For the online application at embassy.passportindia.gov.in. Check the portal’s upload limits.",
+    sizeLabel = "2 in",
+    summary = "2 × 2 in · white background · coloured top · no glasses",
+    headMin = 0.50f, headMax = 0.69f,
+    eyeMin = 0.56f, eyeMax = 0.69f,
+    chin = 0.70f,
+    pixelMin = 600, pixelMax = 1200,
+    manualChecks = listOf(
+        "Eyes open, neutral expression, no smile",
+        "Facing the camera, head straight, shoulders visible",
+        "No glasses, and no flash reflection",
+        "Wearing a coloured top, not white",
+        "Taken in the last 6 months",
+        "No filters, editing, or AI",
+    ),
+    guide = listOf(
+        GuideSection(
+            Sections.SETUP, "Setting up",
+            cards = listOf(
+                GuideCard(true, "Plain white wall"),
+                GuideCard(false, "Patterned or busy background", Look(busyBackground = true)),
+                GuideCard(true, "Coloured top that stands out"),
+                GuideCard(false, "White top that blends in", Look(whiteShirt = true)),
+                GuideCard(true, "Even light, no flash glare"),
+                GuideCard(false, "Shadows on face or wall", Look(shadow = true)),
+            ),
+            notes = listOf(
+                "Ask someone to take the photo from a few steps back. Selfies taken too close make your head the wrong size.",
+                "Applying inside India? The Passport Seva Kendra takes your photo at the appointment, so you don’t need one.",
+            ),
+        ),
+        GuideSection(
+            Sections.POSE, "Pose and expression",
+            cards = listOf(
+                GuideCard(true, "Neutral expression, mouth closed"),
+                GuideCard(false, "Smiling", Look(smile = true)),
+                GuideCard(false, "Head tilted", Look(tilt = 12f)),
+                GuideCard(false, "Eyes closed", Look(eyesClosed = true)),
+                GuideCard(false, "Hair covering the face", Look(hairOverEyes = true)),
+                GuideCard(false, "Arm's-length selfie", Look(closeUp = true)),
+            ),
+            notes = listOf("Show your head and shoulders, centred and looking straight at the camera."),
+        ),
+        GuideSection(
+            Sections.APPEARANCE, "Appearance",
+            cards = listOf(
+                GuideCard(false, "Glasses", Look(glasses = true)),
+                GuideCard(false, "Headphones or earbuds", Look(headphones = true)),
+            ),
+            notes = listOf(
+                "Head coverings must not hide any part of your face.",
+                "Use a photo taken in the last 6 months.",
+                "Don't use filters, editing apps, or AI.",
+            ),
+        ),
+        GuideSection(
+            Sections.SIZE, "Size and position", showDiagram = true,
+            notes = listOf(
+                "Photo: 51 × 51 mm (2 × 2 in).",
+                "Head and shoulders visible, face centred.",
+                "Head size isn't stated in the checklist. The app uses the same range as US photos, which most 2 × 2 in photos meet.",
+            ),
+        ),
+        GuideSection(
+            Sections.PRINTING, "Printing",
+            notes = listOf(
+                "You need 2 identical photos: one goes on the application form, one on the change-of-appearance form.",
+                "Save the 2-photo print and order it as a regular 4×6 photo at a pharmacy or photo kiosk, then cut along the marks.",
+                "Don't print photos on an ordinary home printer. Use photo paper.",
+                "Don't staple the photos.",
+            ),
+        ),
+    ),
+)
+
+val SPECS = listOf(US_PASSPORT, INDIA_PASSPORT_ABROAD)

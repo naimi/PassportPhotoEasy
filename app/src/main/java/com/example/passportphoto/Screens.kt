@@ -54,15 +54,13 @@ import kotlin.math.roundToInt
 
 enum class Step { START, CAMERA, ADJUST, REVIEW, SAVE }
 
-const val WHITE_BG_DISCLAIMER =
-    "The State Department rejects photos changed with software, filters, or AI, and hasn’t clearly said whether " +
-        "background replacement is allowed. A real white wall is the safest choice."
-
 /** The whole app: Start → (Camera) → Adjust → Review → Save, with the guidelines screen on top of any step. */
 @Composable
-fun App(spec: PhotoSpec = US_PASSPORT) {
+fun App() {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    // Chosen document, remembered between launches.
+    val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
+    var spec by remember { mutableStateOf(SPECS.firstOrNull { it.name == prefs.getString("spec", null) } ?: SPECS.first()) }
     var step by remember { mutableStateOf(Step.START) }
     var guide by remember { mutableStateOf<String?>(null) }   // open guideline section, or null
 
@@ -144,8 +142,11 @@ fun App(spec: PhotoSpec = US_PASSPORT) {
     if (b == null && step != Step.START && step != Step.CAMERA) step = Step.START
 
     when (step) {
-        Step.START -> StartScreen(spec, takePhoto, choosePhoto, onGuide = { guide = spec.guide.first().id })
-        Step.CAMERA -> CameraScreen(onPhoto = { load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP })
+        Step.START -> StartScreen(
+            spec, takePhoto, choosePhoto, onGuide = { guide = spec.guide.first().id },
+            onSpec = { spec = it; prefs.edit().putString("spec", it.name).apply() },
+        )
+        Step.CAMERA -> CameraScreen(onPhoto = { load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP }, spec = spec)
         Step.ADJUST -> if (b != null) AdjustScreen(
             spec, b, s, off, head, checks, busy,
             onFrame = { frame = it; if (needsCenter) center() },
@@ -163,7 +164,7 @@ fun App(spec: PhotoSpec = US_PASSPORT) {
             onBack = { step = Step.ADJUST }, onNext = { step = Step.SAVE },
         )
         Step.SAVE -> SaveScreen(
-            result, busy, whiten && segFailed,
+            spec, result, busy, whiten && segFailed,
             onGuide = { guide = it }, onBack = { step = Step.REVIEW }, onStartOver = { startOver() },
         )
     }
@@ -213,7 +214,8 @@ fun StatusIcon(status: Status) {
 // ---- 1. Start ----
 
 @Composable
-fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGuide: () -> Unit) {
+fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGuide: () -> Unit, onSpec: (PhotoSpec) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
     StepScaffold(
         "Passport Photo",
         bottom = {
@@ -224,7 +226,15 @@ fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGui
             }
         },
     ) {
-        AssistChip(onClick = {}, label = { Text(spec.name) })
+        // Document picker.
+        Box {
+            AssistChip(onClick = { picking = true }, label = { Text(spec.name) }, trailingIcon = { Text("▾") })
+            DropdownMenu(picking, { picking = false }) {
+                SPECS.forEach { sp ->
+                    DropdownMenuItem(text = { Text(sp.name) }, onClick = { onSpec(sp); picking = false })
+                }
+            }
+        }
         val tm = rememberTextMeasurer()
         val ink = MaterialTheme.colorScheme.onSurface
         Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
@@ -354,7 +364,7 @@ fun ReviewScreen(
         onDismissRequest = { showDisclaimer = false },
         confirmButton = { TextButton({ showDisclaimer = false }) { Text("OK") } },
         title = { Text("White background") },
-        text = { Text(WHITE_BG_DISCLAIMER) },
+        text = { Text(spec.whiteBgNote) },
     )
 }
 
@@ -362,7 +372,7 @@ fun ReviewScreen(
 
 @Composable
 fun SaveScreen(
-    result: Bitmap?, busy: Boolean, bgFailed: Boolean,
+    spec: PhotoSpec, result: Bitmap?, busy: Boolean, bgFailed: Boolean,
     onGuide: (String) -> Unit, onBack: () -> Unit, onStartOver: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -384,7 +394,7 @@ fun SaveScreen(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Digital photo", style = MaterialTheme.typography.titleMedium)
-                Text("For online renewal. Square JPEG, up to 1200 px.", style = MaterialTheme.typography.bodySmall)
+                Text(spec.digitalNote, style = MaterialTheme.typography.bodySmall)
                 Button(enabled = canSave, onClick = {
                     val r = result ?: return@Button
                     scope.launch {

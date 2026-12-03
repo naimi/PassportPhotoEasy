@@ -34,7 +34,7 @@ import kotlin.math.abs
 import kotlin.math.min
 
 // Guidance only: reads the live frames, never changes the photo.
-fun judge(faces: List<Face>, w: Int, h: Int): Pair<Boolean, String> {
+fun judge(faces: List<Face>, w: Int, h: Int, spec: PhotoSpec): Pair<Boolean, String> {
     if (faces.isEmpty()) return false to "Looking for your face…"
     if (faces.size > 1) return false to "Only one person in the photo"
     val f = faces[0]; val sq = min(w, h).toFloat(); val bb = f.boundingBox
@@ -48,6 +48,7 @@ fun judge(faces: List<Face>, w: Int, h: Int): Pair<Boolean, String> {
         abs(f.headEulerAngleZ) > 7 || abs(f.headEulerAngleY) > 10 || abs(f.headEulerAngleX) > 10 ->
             false to "Look straight at the camera, head level"
         (f.leftEyeOpenProbability ?: 1f) < 0.5f || (f.rightEyeOpenProbability ?: 1f) < 0.5f -> false to "Open both eyes"
+        !spec.smileAllowed && (f.smilingProbability ?: 0f) > 0.5f -> false to "Neutral expression, no smile"
         else -> true to "Looks good. Hold still and tap Capture"
     }
 }
@@ -56,7 +57,7 @@ fun judge(faces: List<Face>, w: Int, h: Int): Pair<Boolean, String> {
 fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit, spec: PhotoSpec = US_PASSPORT) {
     val ctx = LocalContext.current
     val owner = ctx as ComponentActivity
-    // Back camera first: the State Department recommends having someone else take the photo.
+    // Back camera first: passport offices recommend having someone else take the photo.
     var front by remember { mutableStateOf(false) }
     var tip by remember { mutableStateOf("Looking for your face…") }
     var good by remember { mutableStateOf(false) }
@@ -86,7 +87,7 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
                 val w = if (rot % 180 == 0) proxy.width else proxy.height
                 val h = if (rot % 180 == 0) proxy.height else proxy.width
                 detector.process(InputImage.fromMediaImage(media, rot))
-                    .addOnSuccessListener { faces -> judge(faces, w, h).let { good = it.first; tip = it.second } }
+                    .addOnSuccessListener { faces -> judge(faces, w, h, spec).let { good = it.first; tip = it.second } }
                     .addOnCompleteListener { proxy.close() }
             }
             provider.unbindAll()
