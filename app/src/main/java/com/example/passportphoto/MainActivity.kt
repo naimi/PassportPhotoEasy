@@ -2,10 +2,13 @@ package com.example.passportphoto
 
 import android.Manifest
 import android.content.ContentValues
+import android.graphics.Paint
+import android.graphics.RectF
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AColor
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -19,7 +22,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -42,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -52,6 +58,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import androidx.compose.foundation.Image
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import java.io.File
@@ -67,7 +76,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { Screen() }
+                Surface(Modifier.fillMaxSize()) { App() }
             }
         }
     }
@@ -76,7 +85,8 @@ class MainActivity : ComponentActivity() {
 enum class Status(val label: String, val color: Color) {
     PASS("Pass", Color(0xFF2E9E5B)), CHECK("Check", Color(0xFFD68A00)), FIX("Fix", Color(0xFFD9473F))
 }
-data class Check(val status: Status, val title: String, val detail: String = "")
+/** `section` is the guideline section (see Sections) that explains how to fix it. */
+data class Check(val status: Status, val title: String, val detail: String = "", val section: String = "")
 
 // ---- Image helpers: crop and measure only; pixels are never modified ----
 
@@ -139,11 +149,13 @@ fun analyze(c: Bitmap): List<Check> {
     lm /= lc; var lv = 0f; for (v in lap) lv += (v - lm) * (v - lm); lv /= lc
     out += if (lv >= 25f) Check(Status.PASS, "Photo looks sharp")
     else Check(Status.CHECK, "Photo may be blurry", "Hold the phone steady and clean the lens.")
-    return out
+    // First check is resolution (size); background, lighting and sharpness are all about the setup.
+    return out.mapIndexed { i, c -> c.copy(section = if (i == 0) Sections.SIZE else Sections.SETUP) }
 }
 
 // Optional: keeps the person, fills everything else with white. Only runs if the user turns it on.
-suspend fun placeOnWhite(src: Bitmap): Bitmap {
+// Person-probability mask from ML Kit selfie segmentation (largest region only), with its width and height.
+suspend fun personMask(src: Bitmap): Triple<FloatArray, Int, Int> {
     val seg = Segmentation.getClient(
         SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build()
     )
@@ -153,10 +165,17 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
                 .addOnSuccessListener { cont.resume(it) }
                 .addOnFailureListener { cont.resumeWithException(it) }
         }
-        val w = src.width; val h = src.height; val mw = m.width; val mh = m.height; val n = w * h
         val buf = m.buffer; buf.rewind()
-        val mask = FloatArray(mw * mh) { buf.float }
-        keepLargestRegion(mask, mw, mh)
+        val mask = FloatArray(m.width * m.height) { buf.float }
+        keepLargestRegion(mask, m.width, m.height)
+        return Triple(mask, m.width, m.height)
+    } finally { seg.close() }
+}
+
+suspend fun placeOnWhite(src: Bitmap): Bitmap {
+    run {
+        val (mask, mw, mh) = personMask(src)
+        val w = src.width; val h = src.height; val n = w * h
 
         // 1. Upsample the coarse ML Kit mask to image size (bilinear).
         val ma = FloatArray(n)
@@ -194,7 +213,38 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
         }
         val fade = max(4f, h * 0.04f)
         val hairW = FloatArray(h) { y -> ((neckY + fade - y) / fade).coerceIn(0f, 1f) }
-        val unknown = BooleanArray(n) { ma[it] < 0.9f && (ma[it] > 0.05f || near[it] > 0f) }
+
+        // Global wall colour, used to tell "wall-like" pixels apart from the person.
+        var wN = 0f; var wR = 0f; var wG = 0f; var wB = 0f
+        for (i in 0 until n) if (ma[i] <= 0.05f) { wN++; wR += r[i]; wG += g[i]; wB += b[i] }
+        if (wN > 0) { wR /= wN; wG /= wN; wB /= wN } else { wR = 255f; wG = 255f; wB = 255f }
+        fun wallDist(i: Int): Float { val dr = r[i] - wR; val dg = g[i] - wG; val db = b[i] - wB; return sqrt(dr * dr + dg * dg + db * db) }
+
+        // Hair colour, sampled from the top of the person (non-wall pixels only).
+        var hN = 0f; var hR = 0f; var hG = 0f; var hB = 0f
+        for (y in top until min(h, top + (h * 0.08f).toInt())) for (x in 0 until w) {
+            val i = y * w + x
+            if (ma[i] > 0.9f && wallDist(i) > 40f) { hN++; hR += r[i]; hG += g[i]; hB += b[i] }
+        }
+        val hasHair = hN > 0
+        if (hasHair) { hR /= hN; hG /= hN; hB /= hN }
+
+        // Face box: never colour-matte the face itself, even where skin is close to the wall colour.
+        val face = detectFace(src)?.let {
+            // Padded, not shrunk: the outer cheeks sit right next to the hair and must stay protected.
+            val mx = it.width() * 0.1f; val my = it.height() * 0.05f
+            android.graphics.RectF(it.left - mx, it.top.toFloat(), it.right + mx, it.bottom + my)
+        }
+        fun inFace(i: Int) = face != null && face.contains((i % w).toFloat(), (i / w).toFloat())
+
+        // Wall showing through gaps *inside* curly hair: the model marks these as fully "person".
+        // Treat confident-person pixels near the outline as uncertain too, so matting can whiten them.
+        val inner = max(8, (w * 0.06f).roundToInt())
+        val nearWall = boxSum(FloatArray(n) { if (ma[it] <= 0.05f) 1f else 0f }, w, h, inner)
+        val unknown = BooleanArray(n) {
+            (ma[it] < 0.9f && (ma[it] > 0.05f || near[it] > 0f)) ||
+                (hasHair && ma[it] >= 0.9f && nearWall[it] > 0f && !inFace(it))
+        }
 
         // 3. Local background / foreground colours (weighted box means).
         val cr = max(8, (w * 0.05f).roundToInt())
@@ -208,7 +258,8 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
             return arrayOf(sw, sr, sg, sb, sq)
         }
         val ringArea = (2f * band + 1f) * (2f * band + 1f)
-        val fg = localMean(FloatArray(n) { if (ma[it] > 0.9f) 1f else 0f })
+        // Foreground colour from confident-person pixels that don't look like wall (skips gaps between curls).
+        val fg = localMean(FloatArray(n) { if (ma[it] > 0.9f && wallDist(it) > 40f) 1f else 0f })
 
         // Fallback alpha from the model alone, with a soft ramp.
         val alpha = FloatArray(n) { ((ma[it] - 0.15f) / 0.45f).coerceIn(0f, 1f) }
@@ -252,12 +303,28 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
                 val er = pr - ca * dr; val eg = pg - ca * dg; val eb = pb - ca * db
                 val resid = sqrt(er * er + eg * eg + eb * eb)
                 val fit = (1f - (resid - 12f) / max(20f, 0.5f * dist)).coerceIn(0f, 1f)
-                // Kill faint noise in the wall, keep real strands.
-                var cleaned = ((ca - 0.1f) / 0.9f).coerceIn(0f, 1f) * fit
+                var cleaned = if (ma[i] >= 0.9f) {
+                    // Inside the model's mask: only remove pixels that clearly look like wall (or a
+                    // wall/hair mix). Anything off that line is some other part of the person, so keep it.
+                    // Skin can sit on that hair–wall line too (light skin ≈ brown hair mixed with grey wall),
+                    // but it is warmer than the wall. Never whiten pixels noticeably warmer than the wall.
+                    val warm = ((r[i] - b[i]) - (wR - wB) - 10f) / 20f
+                    max(1f - ((0.9f - ca) / 0.8f).coerceIn(0f, 1f) * fit, warm.coerceIn(0f, 1f))
+                } else {
+                    // Kill faint noise in the wall, keep real strands.
+                    ((ca - 0.1f) / 0.9f).coerceIn(0f, 1f) * fit
+                }
                 // Outside the model's mask, fade out smoothly towards the outer edge of the ring
                 // instead of stopping at a hard boundary.
                 if (ma[i] <= 0.05f) cleaned *= (near[i] / ringArea / 0.3f).coerceIn(0f, 1f)
-                val hw = hairW[i / w]
+                // Hair zone: above the neck, or anywhere the nearby foreground is hair-coloured
+                // (long hair hanging beside the neck and shoulders). Clothing keeps the plain mask.
+                val fr = fg[1][i] / fw; val fgc = fg[2][i] / fw; val fb = fg[3][i] / fw
+                val hairLike = if (hasHair) {
+                    val d = sqrt((fr - hR) * (fr - hR) + (fgc - hG) * (fgc - hG) + (fb - hB) * (fb - hB))
+                    (1f - (d - 30f) / 50f).coerceIn(0f, 1f)
+                } else 0f
+                val hw = max(hairW[i / w], hairLike)
                 alpha[i] = hw * (conf * cleaned + (1f - conf) * base) + (1f - hw) * base
             }
             // Second pass: re-estimate background excluding pixels now known to be hair.
@@ -282,8 +349,26 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
             }
         }
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-    } finally { seg.close() }
+    }
 }
+
+// Largest face in the bitmap, or null if none was found (or detection failed).
+// With details = true it also returns landmarks (eyes) and contours (face outline, for the chin).
+suspend fun largestFace(src: Bitmap, details: Boolean = false): Face? {
+    val opts = FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+    if (details) opts.setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+    val det = FaceDetection.getClient(opts.build())
+    return try {
+        val faces = suspendCancellableCoroutine { cont ->
+            det.process(InputImage.fromBitmap(src, 0))
+                .addOnSuccessListener { cont.resume(it) }
+                .addOnFailureListener { cont.resumeWithException(it) }
+        }
+        faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+    } catch (e: Exception) { null } finally { det.close() }
+}
+
+suspend fun detectFace(src: Bitmap): android.graphics.Rect? = largestFace(src)?.boundingBox
 
 // The segmenter sometimes marks unrelated objects (lamps, posters) as "person".
 // Keep only the largest connected region (plus a small margin for its soft edge); zero the rest.
@@ -343,152 +428,59 @@ suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, frame: Float, whiten: Bo
 
 fun savePhoto(ctx: Context, c: Bitmap): Boolean {
     val bmp = if (c.width > 1200) Bitmap.createScaledBitmap(c, 1200, 1200, true) else c
+    return saveJpeg(ctx, bmp, "passport-photo-${System.currentTimeMillis()}.jpg")
+}
+
+fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Boolean {
     val v = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "passport-photo-${System.currentTimeMillis()}.jpg")
+        put(MediaStore.Images.Media.DISPLAY_NAME, name)
         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
         put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PassportPhoto")
     }
     val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return false
-    return ctx.contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } ?: false
+    val ok = try { ctx.contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) } ?: false } catch (e: Exception) { false }
+    if (!ok) ctx.contentResolver.delete(uri, null, null)
+    return ok
 }
 
-@Composable
-fun Screen() {
-    val ctx = LocalContext.current
-    var bmp by remember { mutableStateOf<Bitmap?>(null) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var off by remember { mutableStateOf(Offset.Zero) }
-    var frame by remember { mutableFloatStateOf(0f) }
-    var checks by remember { mutableStateOf(listOf<Check>()) }
-    var camUri by remember { mutableStateOf<Uri?>(null) }
-    var whiten by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Bitmap?>(null) }
-    var segFailed by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    var showCam by remember { mutableStateOf(false) }
-    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) showCam = true else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
-    }
-
-    fun load(uri: Uri) {
-        try {
-            val b = decode(ctx, uri)
-            val s = frame / min(b.width, b.height)
-            bmp = b; zoom = 1f
-            off = clampOff(Offset((frame - b.width * s) / 2, (frame - b.height * s) / 2), s, b, frame)
-        } catch (e: Exception) {
-            Toast.makeText(ctx, "That photo couldn’t be opened. Choose a JPEG or PNG.", Toast.LENGTH_LONG).show()
+// 4 × 6 in print sheet, landscape, at 300 DPI = 1800 × 1200 px. The 3:2 shape fills 4×6 paper exactly,
+// so kiosks and photo labs print each photo at exactly 2 × 2 in.
+// 2-up (default): photos sit ≥ 0.75 in from every edge so borderless-print cropping can't touch them.
+// 4-up: a 2 × 2 grid fills the full 4 in height, so the top and bottom edges may lose ~1 mm to that cropping.
+fun renderPrintSheet(c: Bitmap, fourUp: Boolean = false): Bitmap {
+    val dpi = 300f
+    val sheet = Bitmap.createBitmap((6 * dpi).roundToInt(), (4 * dpi).roundToInt(), Bitmap.Config.ARGB_8888)
+    val cv = Canvas(sheet)
+    cv.drawColor(AColor.WHITE)
+    val photo = 2 * dpi; val gap = 0.5f * dpi
+    val left = (sheet.width - 2 * photo - gap) / 2; val top = (sheet.height - photo) / 2
+    val img = if (c.width != photo.roundToInt()) Bitmap.createScaledBitmap(c, photo.roundToInt(), photo.roundToInt(), true) else c
+    val mark = Paint().apply { color = AColor.GRAY; strokeWidth = 2f }
+    val inset = 0.06f * dpi; val len = 0.15f * dpi
+    if (fourUp) {
+        val guide = Paint().apply { color = AColor.LTGRAY; strokeWidth = 2f }
+        for (col in 0..1) {
+            val x0 = left + col * (photo + gap); val x1 = x0 + photo
+            for (row in 0..1) cv.drawBitmap(img, null, RectF(x0, row * photo, x1, (row + 1) * photo), Paint(Paint.FILTER_BITMAP_FLAG))
+            // Photos touch the top and bottom of the paper, so the side cut lines run full height just outside each column.
+            cv.drawLine(x0 - 2f, 0f, x0 - 2f, sheet.height.toFloat(), guide)
+            cv.drawLine(x1 + 2f, 0f, x1 + 2f, sheet.height.toFloat(), guide)
+            // Ticks either side of the column mark where the two stacked photos meet.
+            cv.drawLine(x0 - inset - len, photo, x0 - inset, photo, mark)
+            cv.drawLine(x1 + inset, photo, x1 + inset + len, photo, mark)
         }
+        return sheet
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) load(u) }
-    val cam = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) camUri?.let { load(it) } }
-
-    val b = bmp
-    val s = if (b != null && frame > 0) frame / min(b.width, b.height) * zoom else 1f
-
-    LaunchedEffect(b, zoom, off, frame, whiten) {
-        if (b != null && frame > 0) {
-            delay(300)
-            busy = true
-            val (c, ok) = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, whiten) }
-            segFailed = !ok; result = c
-            checks = withContext(Dispatchers.Default) { analyze(c) }
-            busy = false
+    for (i in 0..1) {
+        val r = RectF(left + i * (photo + gap), top, left + i * (photo + gap) + photo, top + photo)
+        cv.drawBitmap(img, null, r, Paint(Paint.FILTER_BITMAP_FLAG))
+        // Cut marks sit just outside each corner so they never print on the photo itself.
+        for ((cx, sx) in listOf(r.left to -1, r.right to 1)) for ((cy, sy) in listOf(r.top to -1, r.bottom to 1)) {
+            cv.drawLine(cx + sx * inset, cy, cx + sx * (inset + len), cy, mark)
+            cv.drawLine(cx, cy + sy * inset, cx, cy + sy * (inset + len), mark)
         }
     }
-
-    if (showCam) {
-        CameraScreen(onPhoto = { u -> showCam = false; load(u) }, onClose = { showCam = false })
-        return
-    }
-
-    Column(
-        Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Passport photo checker", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Crops to the square US format and checks your photo. It never edits it: the State Department rejects photos changed with software, filters, or AI. Retake instead of fixing.",
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f)
-                .onSizeChanged { frame = it.width.toFloat() }
-                .border(2.dp, MaterialTheme.colorScheme.primary).clipToBounds()
-                .pointerInput(bmp) {
-                    detectTransformGestures { c, pan, z, _ ->
-                        val img = bmp ?: return@detectTransformGestures
-                        val base = frame / min(img.width, img.height)
-                        val nz = (zoom * z).coerceIn(1f, 4f); val r = nz / zoom
-                        val moved = Offset(c.x - (c.x - off.x) * r, c.y - (c.y - off.y) * r) + pan
-                        zoom = nz; off = clampOff(moved, base * nz, img, frame)
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            if (b == null) Text("Take or choose a photo.\nUse a plain white wall and even light.", Modifier.padding(24.dp))
-            else {
-                val ib = remember(b) { b.asImageBitmap() }
-                Canvas(Modifier.fillMaxSize()) {
-                    drawImage(ib, dstOffset = IntOffset(off.x.roundToInt(), off.y.roundToInt()),
-                        dstSize = IntSize((b.width * s).roundToInt(), (b.height * s).roundToInt()))
-                    val w = size.width; val gold = Color(0xFFFFC53D)
-                    drawOval(gold, Offset(w * 0.28f, w * 0.15f), Size(w * 0.44f, w * 0.62f),
-                        style = Stroke(3.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(24f, 16f))))
-                    drawLine(gold, Offset(w * 0.36f, w * 0.15f), Offset(w * 0.64f, w * 0.15f), 4.dp.toPx())
-                    drawLine(gold, Offset(w * 0.36f, w * 0.77f), Offset(w * 0.64f, w * 0.77f), 4.dp.toPx())
-                }
-            }
-        }
-        Text("Drag to move, pinch to zoom. Keep your head inside the oval.", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showCam = true
-                else perm.launch(Manifest.permission.CAMERA)
-            }) { Text("Take photo") }
-            OutlinedButton(onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Choose photo") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Switch(checked = whiten, onCheckedChange = { whiten = it })
-            Column {
-                Text("Replace background with white (optional)")
-                Text(
-                    "Off by default. The State Department rejects altered photos and hasn’t clearly said whether background replacement is allowed. A real white wall is the safest choice.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-        if (segFailed) Text("Background replacement failed, so your original background is kept.", color = Status.FIX.color)
-        if (whiten && result != null && !segFailed) {
-            Text("Result preview", style = MaterialTheme.typography.titleMedium)
-            Image(result!!.asImageBitmap(), "Photo with white background", Modifier.size(160.dp).border(1.dp, MaterialTheme.colorScheme.outline))
-        }
-        if (checks.isNotEmpty()) {
-            Text("Automatic checks (estimates)", style = MaterialTheme.typography.titleMedium)
-            checks.forEach { c ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(c.status.label, color = c.status.color, style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(52.dp))
-                    Column {
-                        Text(c.title)
-                        if (c.detail.isNotEmpty()) Text(c.detail, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-        Text("Check these yourself", style = MaterialTheme.typography.titleMedium)
-        Text("• Head fills about 50% to 69% of the height\n• Both eyes open, neutral expression, mouth closed\n• Facing the camera, head not tilted\n• No glasses, hat, or filters\n• Taken within the last 6 months\n• No shadows on face or wall", style = MaterialTheme.typography.bodyMedium)
-        Button(enabled = b != null && !busy, onClick = {
-            if (b != null) scope.launch {
-                val (c, ok) = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, whiten) }
-                val saved = ok && withContext(Dispatchers.IO) { savePhoto(ctx, c) }
-                val msg = when {
-                    !ok -> "Background replacement failed. Nothing was saved."
-                    saved -> "Saved to Pictures/PassportPhoto"
-                    else -> "Couldn’t save the photo"
-                }
-                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-            }
-        }) { Text(if (busy) "Working…" else "Save JPEG") }
-    }
+    val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AColor.GRAY; textSize = 0.1f * dpi; textAlign = Paint.Align.CENTER }
+    cv.drawText("Each photo is 2 × 2 in. Order or print as a 4 × 6 in photo, then cut along the marks.", sheet.width / 2f, sheet.height - 0.4f * dpi, txt)
+    return sheet
 }

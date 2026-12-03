@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -47,16 +48,16 @@ fun judge(faces: List<Face>, w: Int, h: Int): Pair<Boolean, String> {
         abs(f.headEulerAngleZ) > 7 || abs(f.headEulerAngleY) > 10 || abs(f.headEulerAngleX) > 10 ->
             false to "Look straight at the camera, head level"
         (f.leftEyeOpenProbability ?: 1f) < 0.5f || (f.rightEyeOpenProbability ?: 1f) < 0.5f -> false to "Open both eyes"
-        (f.smilingProbability ?: 0f) > 0.5f -> false to "Neutral expression, no smile"
         else -> true to "Looks good. Hold still and tap Capture"
     }
 }
 
 @Composable
-fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit) {
+fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit, spec: PhotoSpec = US_PASSPORT) {
     val ctx = LocalContext.current
     val owner = ctx as ComponentActivity
-    var front by remember { mutableStateOf(true) }
+    // Back camera first: the State Department recommends having someone else take the photo.
+    var front by remember { mutableStateOf(false) }
     var tip by remember { mutableStateOf("Looking for your face…") }
     var good by remember { mutableStateOf(false) }
     val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build() }
@@ -98,18 +99,16 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit) {
     }
 
     Column(Modifier.safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Position your face", style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Position your face", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onTips) { Text("Tips") }
+        }
         Box(Modifier.fillMaxWidth().aspectRatio(1f).border(2.dp, MaterialTheme.colorScheme.primary).clipToBounds()) {
             AndroidView({ view }, Modifier.fillMaxSize())
-            Canvas(Modifier.fillMaxSize()) {
-                val w = size.width
-                val c = if (good) Color(0xFF2E9E5B) else Color(0xFFFFC53D)
-                drawOval(c, Offset(w * 0.28f, w * 0.15f), Size(w * 0.44f, w * 0.62f),
-                    style = Stroke(4.dp.toPx(), pathEffect = if (good) null else PathEffect.dashPathEffect(floatArrayOf(24f, 16f))))
-            }
+            Canvas(Modifier.fillMaxSize()) { drawFramingGuide(spec, good) }
         }
         Text(tip, style = MaterialTheme.typography.titleMedium, color = if (good) Color(0xFF2E9E5B) else MaterialTheme.colorScheme.onSurface)
-        Text("Use a plain white wall and even light. Fit your head inside the oval.", style = MaterialTheme.typography.bodySmall)
+        Text("Best taken by someone else, a few steps back, against a plain white wall. Fit the head in the oval.", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 val file = File(File(ctx.cacheDir, "images").apply { mkdirs() }, "shot.jpg")

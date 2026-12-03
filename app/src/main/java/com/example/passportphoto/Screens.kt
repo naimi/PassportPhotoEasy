@@ -1,0 +1,496 @@
+package com.example.passportphoto
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class Step { START, CAMERA, ADJUST, REVIEW, SAVE }
+
+const val WHITE_BG_DISCLAIMER =
+    "The State Department rejects photos changed with software, filters, or AI, and hasn’t clearly said whether " +
+        "background replacement is allowed. A real white wall is the safest choice."
+
+/** The whole app: Start → (Camera) → Adjust → Review → Save, with the guidelines screen on top of any step. */
+@Composable
+fun App(spec: PhotoSpec = US_PASSPORT) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf(Step.START) }
+    var guide by remember { mutableStateOf<String?>(null) }   // open guideline section, or null
+
+    // Photo and crop.
+    var bmp by remember { mutableStateOf<Bitmap?>(null) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var off by remember { mutableStateOf(Offset.Zero) }
+    var frame by remember { mutableFloatStateOf(0f) }
+    var needsCenter by remember { mutableStateOf(false) }
+    var whiten by remember { mutableStateOf(false) }
+    // Latest analysis of the crop.
+    var result by remember { mutableStateOf<Bitmap?>(null) }
+    var segFailed by remember { mutableStateOf(false) }
+    var head by remember { mutableStateOf<HeadMeasure?>(null) }
+    var checks by remember { mutableStateOf(listOf<Check>()) }
+    var busy by remember { mutableStateOf(false) }
+    val ticked = remember { mutableStateListOf<Int>() }
+
+    fun center() {
+        val b = bmp ?: return
+        if (frame <= 0f) { needsCenter = true; return }
+        val s = frame / min(b.width, b.height)
+        zoom = 1f
+        off = clampOff(Offset((frame - b.width * s) / 2, (frame - b.height * s) / 2), s, b, frame)
+        needsCenter = false
+    }
+    fun load(uri: Uri) {
+        try {
+            bmp = decode(ctx, uri)
+            result = null; head = null; checks = emptyList(); segFailed = false; ticked.clear()
+            center()
+            step = Step.ADJUST
+        } catch (e: Exception) {
+            Toast.makeText(ctx, "That photo couldn’t be opened. Choose a JPEG or PNG.", Toast.LENGTH_LONG).show()
+        }
+    }
+    fun startOver() { bmp = null; result = null; head = null; checks = emptyList(); whiten = false; step = Step.START }
+
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) load(u) }
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) step = Step.CAMERA else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
+    }
+    val takePhoto = {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) step = Step.CAMERA
+        else perm.launch(Manifest.permission.CAMERA)
+    }
+    val choosePhoto = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+
+    val b = bmp
+    val s = if (b != null && frame > 0) frame / min(b.width, b.height) * zoom else 1f
+
+    // Re-crop and re-check shortly after the user stops moving the photo.
+    LaunchedEffect(b, zoom, off, frame, whiten) {
+        if (b != null && frame > 0) {
+            delay(300)
+            busy = true
+            val (c, ok) = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, whiten) }
+            segFailed = !ok; result = c
+            val m = withContext(Dispatchers.Default) { measureHead(c) }
+            head = m
+            checks = headChecks(m, spec) + withContext(Dispatchers.Default) { analyze(c) }
+            busy = false
+        }
+    }
+
+    BackHandler(enabled = guide != null || step != Step.START) {
+        when {
+            guide != null -> guide = null
+            step == Step.SAVE -> step = Step.REVIEW
+            step == Step.REVIEW -> step = Step.ADJUST
+            else -> step = Step.START
+        }
+    }
+
+    guide?.let { section ->
+        GuidelinesScreen(spec, section, onBack = { guide = null })
+        return
+    }
+    if (b == null && step != Step.START && step != Step.CAMERA) step = Step.START
+
+    when (step) {
+        Step.START -> StartScreen(spec, takePhoto, choosePhoto, onGuide = { guide = spec.guide.first().id })
+        Step.CAMERA -> CameraScreen(onPhoto = { load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP })
+        Step.ADJUST -> if (b != null) AdjustScreen(
+            spec, b, s, off, head, checks, busy,
+            onFrame = { frame = it; if (needsCenter) center() },
+            onGesture = { c, pan, z ->
+                val base = frame / min(b.width, b.height)
+                val nz = (zoom * z).coerceIn(1f, 4f); val r = nz / zoom
+                val moved = Offset(c.x - (c.x - off.x) * r, c.y - (c.y - off.y) * r) + pan
+                zoom = nz; off = clampOff(moved, base * nz, b, frame)
+            },
+            onGuide = { guide = it }, onBack = { step = Step.START }, onNext = { step = Step.REVIEW },
+        )
+        Step.REVIEW -> ReviewScreen(
+            spec, result, checks, busy, whiten, segFailed, ticked,
+            onWhiten = { whiten = it }, onGuide = { guide = it },
+            onBack = { step = Step.ADJUST }, onNext = { step = Step.SAVE },
+        )
+        Step.SAVE -> SaveScreen(
+            result, busy, whiten && segFailed,
+            onGuide = { guide = it }, onBack = { step = Step.REVIEW }, onStartOver = { startOver() },
+        )
+    }
+}
+
+// ---- Shared layout ----
+
+/** Top bar (back, title, step counter), a content area, and a bottom bar for the main action. */
+@Composable
+fun StepScaffold(
+    title: String,
+    stepLabel: String? = null,
+    onBack: (() -> Unit)? = null,
+    scroll: Boolean = true,
+    bottom: @Composable ColumnScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            else Spacer(Modifier.width(12.dp))
+            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (stepLabel != null) Text(
+                stepLabel, style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 16.dp)
+            )
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), content = content
+        )
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = bottom)
+    }
+}
+
+@Composable
+fun InfoButton(label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) { Icon(Icons.Outlined.Info, label, tint = MaterialTheme.colorScheme.primary) }
+}
+
+@Composable
+fun StatusIcon(status: Status) {
+    Icon(if (status == Status.PASS) Icons.Filled.CheckCircle else Icons.Filled.Warning, status.label, tint = status.color)
+}
+
+// ---- 1. Start ----
+
+@Composable
+fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGuide: () -> Unit) {
+    StepScaffold(
+        "Passport Photo",
+        bottom = {
+            Button(onTake, Modifier.fillMaxWidth()) { Text("Take photo") }
+            OutlinedButton(onChoose, Modifier.fillMaxWidth()) { Text("Choose from gallery") }
+            TextButton(onGuide, Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Info, null); Spacer(Modifier.width(8.dp)); Text("Photo guidelines")
+            }
+        },
+    ) {
+        AssistChip(onClick = {}, label = { Text(spec.name) })
+        val tm = rememberTextMeasurer()
+        val ink = MaterialTheme.colorScheme.onSurface
+        Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
+        Text(spec.summary, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+    }
+}
+
+// ---- 2. Adjust ----
+
+@Composable
+fun AdjustScreen(
+    spec: PhotoSpec, b: Bitmap, s: Float, off: Offset, head: HeadMeasure?, checks: List<Check>, busy: Boolean,
+    onFrame: (Float) -> Unit, onGesture: (Offset, Offset, Float) -> Unit,
+    onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
+) {
+    val ok = head != null && spec.headOk(head) && spec.eyesOk(head)
+    StepScaffold(
+        "Adjust", "2 of 4", onBack, scroll = false,
+        bottom = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onBack, Modifier.weight(1f)) { Text("Retake") }
+                Button(onNext, Modifier.weight(2f)) { Text("Next") }
+            }
+        },
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .onSizeChanged { onFrame(it.width.toFloat()) }
+                .border(2.dp, MaterialTheme.colorScheme.primary).clipToBounds()
+                .pointerInput(b) { detectTransformGestures { c, pan, z, _ -> onGesture(c, pan, z) } }
+        ) {
+            val ib = remember(b) { b.asImageBitmap() }
+            Canvas(Modifier.fillMaxSize()) {
+                drawImage(ib, dstOffset = IntOffset(off.x.roundToInt(), off.y.roundToInt()),
+                    dstSize = IntSize((b.width * s).roundToInt(), (b.height * s).roundToInt()))
+                drawFramingGuide(spec, ok)
+            }
+        }
+        Text("Drag and pinch so your head fits the oval.", style = MaterialTheme.typography.bodyMedium)
+        // Head-size status, tappable for the size guidelines.
+        // Show the most serious of the head-size and eye-position results; one combined line once both pass.
+        val pos = if (checks.isEmpty()) emptyList() else headChecks(head, spec)
+        val headCheck = pos.firstOrNull { it.status == Status.FIX } ?: pos.firstOrNull { it.status == Status.CHECK }
+            ?: pos.firstOrNull()?.let { Check(Status.PASS, "Size and position look good", section = Sections.SIZE) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            when {
+                headCheck != null && !busy -> {
+                    StatusIcon(headCheck.status); Spacer(Modifier.width(8.dp))
+                    Text(headCheck.title, Modifier.weight(1f))
+                }
+                else -> { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Measuring…", Modifier.weight(1f)) }
+            }
+            InfoButton("Size guidelines") { onGuide(Sections.SIZE) }
+        }
+    }
+}
+
+// ---- 3. Review ----
+
+@Composable
+fun ReviewScreen(
+    spec: PhotoSpec, result: Bitmap?, checks: List<Check>, busy: Boolean, whiten: Boolean, segFailed: Boolean,
+    ticked: MutableList<Int>, onWhiten: (Boolean) -> Unit, onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
+) {
+    var showPassed by remember { mutableStateOf(false) }
+    var showDisclaimer by remember { mutableStateOf(false) }
+    StepScaffold(
+        "Review", "3 of 4", onBack,
+        bottom = { Button(onNext, Modifier.fillMaxWidth(), enabled = !busy && result != null) { Text("Next") } },
+    ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth(0.7f).aspectRatio(1f).border(1.dp, MaterialTheme.colorScheme.outline)) {
+                if (result != null) Image(remember(result) { result.asImageBitmap() }, "Your passport photo", Modifier.fillMaxSize())
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.BottomCenter))
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(whiten, onWhiten)
+            Spacer(Modifier.width(12.dp))
+            Text("White background", Modifier.weight(1f))
+            InfoButton("About white background") { showDisclaimer = true }
+        }
+        if (segFailed && whiten) Text("Couldn’t replace the background, so the original is kept.", color = Status.FIX.color, style = MaterialTheme.typography.bodySmall)
+
+        if (!busy && checks.isNotEmpty()) {
+            val issues = checks.filter { it.status != Status.PASS }
+            val passed = checks.filter { it.status == Status.PASS }
+            issues.forEach { c ->
+                Row(verticalAlignment = Alignment.Top) {
+                    Box(Modifier.padding(top = 12.dp)) { StatusIcon(c.status) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f).padding(top = 12.dp)) {
+                        Text(c.title, fontWeight = FontWeight.Medium)
+                        if (c.detail.isNotEmpty()) Text(c.detail, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (c.section.isNotEmpty()) InfoButton("How to fix") { onGuide(c.section) }
+                }
+            }
+            if (passed.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().clickable { showPassed = !showPassed }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusIcon(Status.PASS); Spacer(Modifier.width(12.dp))
+                    Text("${passed.size} checks passed", Modifier.weight(1f))
+                    Text(if (showPassed) "Hide" else "Show", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                }
+                if (showPassed) passed.forEach { c ->
+                    Text("✓  ${c.title}", Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text("Automatic checks are estimates.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        HorizontalDivider()
+        Text("Check these yourself", style = MaterialTheme.typography.titleSmall)
+        spec.manualChecks.forEachIndexed { i, item ->
+            Row(
+                Modifier.fillMaxWidth().clickable { if (i in ticked) ticked.remove(i) else ticked.add(i) },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(i in ticked, { if (it) ticked.add(i) else ticked.remove(i) })
+                Text(item, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        TextButton({ onGuide(spec.guide.first().id) }) { Text("See all guidelines") }
+    }
+    if (showDisclaimer) AlertDialog(
+        onDismissRequest = { showDisclaimer = false },
+        confirmButton = { TextButton({ showDisclaimer = false }) { Text("OK") } },
+        title = { Text("White background") },
+        text = { Text(WHITE_BG_DISCLAIMER) },
+    )
+}
+
+// ---- 4. Save ----
+
+@Composable
+fun SaveScreen(
+    result: Bitmap?, busy: Boolean, bgFailed: Boolean,
+    onGuide: (String) -> Unit, onBack: () -> Unit, onStartOver: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var fourUp by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(result, fourUp) {
+        sheet = result?.let { r -> withContext(Dispatchers.Default) { renderPrintSheet(r, fourUp) } }
+    }
+    val canSave = result != null && !busy && !bgFailed
+    fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+
+    StepScaffold(
+        "Save", "4 of 4", onBack,
+        bottom = { OutlinedButton(onStartOver, Modifier.fillMaxWidth()) { Text("Start over") } },
+    ) {
+        if (bgFailed) Text("Background replacement failed. Turn it off on the Review step to save.", color = Status.FIX.color)
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Digital photo", style = MaterialTheme.typography.titleMedium)
+                Text("For online renewal. Square JPEG, up to 1200 px.", style = MaterialTheme.typography.bodySmall)
+                Button(enabled = canSave, onClick = {
+                    val r = result ?: return@Button
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { savePhoto(ctx, r) }
+                        toast(if (ok) "Saved to Pictures/PassportPhoto" else "Couldn’t save the photo")
+                    }
+                }) { Text("Save photo") }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("4×6 print", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    InfoButton("Printing tips") { onGuide(Sections.PRINTING) }
+                }
+                Text("Order it as a regular 4×6 photo, then cut along the marks.", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Photos per sheet", style = MaterialTheme.typography.bodyMedium)
+                    FilterChip(!fourUp, { fourUp = false }, { Text("2") })
+                    FilterChip(fourUp, { fourUp = true }, { Text("4") })
+                }
+                sheet?.let { sh ->
+                    Image(remember(sh) { sh.asImageBitmap() }, "4×6 print sheet",
+                        Modifier.fillMaxWidth().aspectRatio(1.5f).border(1.dp, MaterialTheme.colorScheme.outline))
+                }
+                if (fourUp) Text("The shop may trim about 1 mm off the outer edges.", style = MaterialTheme.typography.bodySmall)
+                Button(enabled = canSave && sheet != null, onClick = {
+                    val sh = sheet ?: return@Button
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            saveJpeg(ctx, sh, "passport-photo-4x6-${if (fourUp) 4 else 2}up-${System.currentTimeMillis()}.jpg")
+                        }
+                        toast(if (ok) "Saved 4×6 print to Pictures/PassportPhoto" else "Couldn’t save the print sheet")
+                    }
+                }) { Text("Save print") }
+            }
+        }
+    }
+}
+
+// ---- Guidelines ----
+
+/** Full guidelines, opened scrolled to `sectionId`. */
+@Composable
+fun GuidelinesScreen(spec: PhotoSpec, sectionId: String, onBack: () -> Unit) {
+    val state = rememberLazyListState()
+    // Index of each section's header in the list: header, (diagram), card rows, notes.
+    val starts = remember(spec) {
+        var i = 0
+        spec.guide.associate { sec ->
+            val start = i
+            i += 1 + (if (sec.showDiagram) 1 else 0) + (sec.cards.size + 1) / 2 + sec.notes.size
+            sec.id to start
+        }
+    }
+    LaunchedEffect(sectionId) { starts[sectionId]?.let { state.scrollToItem(it) } }
+    val tm = rememberTextMeasurer()
+    val ink = MaterialTheme.colorScheme.onSurface
+
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Column {
+                Text("Photo guidelines", style = MaterialTheme.typography.titleLarge)
+                Text(spec.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        LazyColumn(state = state, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            spec.guide.forEach { sec ->
+                item { Text(sec.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+                if (sec.showDiagram) item {
+                    Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
+                }
+                sec.cards.chunked(2).forEach { row ->
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            row.forEach { GuideCardView(spec, it, Modifier.weight(1f)) }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                sec.notes.forEach { note ->
+                    item {
+                        Row {
+                            Text("•  ", style = MaterialTheme.typography.bodyMedium)
+                            Text(note, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GuideCardView(spec: PhotoSpec, card: GuideCard, modifier: Modifier = Modifier) {
+    val color = if (card.good) Status.PASS.color else Status.FIX.color
+    Card(modifier) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium)) {
+            Canvas(Modifier.fillMaxSize()) { drawExamplePerson(spec, card.look) }
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp).background(color, CircleShape),
+                contentAlignment = Alignment.Center
+            ) { Text(if (card.good) "✓" else "✕", color = Color.White, fontWeight = FontWeight.Bold) }
+        }
+        Text(card.title, Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+    }
+}
