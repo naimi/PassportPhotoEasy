@@ -39,12 +39,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,23 +66,23 @@ fun App() {
     // Chosen document, remembered between launches.
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     var spec by remember { mutableStateOf(SPECS.firstOrNull { it.name == prefs.getString("spec", null) } ?: SPECS.first()) }
-    var step by remember { mutableStateOf(Step.START) }
-    var guide by remember { mutableStateOf<String?>(null) }   // open guideline section, or null
-
-    // Photo and crop.
-    var bmp by remember { mutableStateOf<Bitmap?>(null) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var off by remember { mutableStateOf(Offset.Zero) }
-    var frame by remember { mutableFloatStateOf(0f) }
-    var needsCenter by remember { mutableStateOf(false) }
-    var whiten by remember { mutableStateOf(false) }
-    // Latest analysis of the crop.
-    var result by remember { mutableStateOf<Bitmap?>(null) }
-    var segFailed by remember { mutableStateOf(false) }
-    var head by remember { mutableStateOf<HeadMeasure?>(null) }
-    var checks by remember { mutableStateOf(listOf<Check>()) }
-    var busy by remember { mutableStateOf(false) }
-    val ticked = remember { mutableStateListOf<Int>() }
+    // Photo, crop, analysis and step all live in PhotoState, so they survive the activity being rebuilt.
+    val vm: PhotoState = viewModel()
+    var step by vm::step
+    var guide by vm::guide
+    var bmp by vm::bmp
+    var zoom by vm::zoom
+    var off by vm::off
+    var frame by vm::frame
+    var needsCenter by vm::needsCenter
+    var whiten by vm::whiten
+    var result by vm::result
+    var segFailed by vm::segFailed
+    var head by vm::head
+    var checks by vm::checks
+    var busy by vm::busy
+    var fromCamera by vm::fromCamera
+    val ticked = vm.ticked
 
     fun center() {
         val b = bmp ?: return
@@ -99,7 +104,7 @@ fun App() {
     }
     fun startOver() { bmp = null; result = null; head = null; checks = emptyList(); whiten = false; step = Step.START }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) load(u) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { fromCamera = false; load(u) } }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) step = Step.CAMERA else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
     }
@@ -146,7 +151,7 @@ fun App() {
             spec, takePhoto, choosePhoto, onGuide = { guide = spec.guide.first().id },
             onSpec = { spec = it; prefs.edit().putString("spec", it.name).apply() },
         )
-        Step.CAMERA -> CameraScreen(onPhoto = { load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP }, spec = spec)
+        Step.CAMERA -> CameraScreen(onPhoto = { fromCamera = true; load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP }, spec = spec)
         Step.ADJUST -> if (b != null) AdjustScreen(
             spec, b, s, off, head, checks, busy,
             onFrame = { frame = it; if (needsCenter) center() },
@@ -157,6 +162,8 @@ fun App() {
                 zoom = nz; off = clampOff(moved, base * nz, b, frame)
             },
             onGuide = { guide = it }, onBack = { step = Step.START }, onNext = { step = Step.REVIEW },
+            retakeLabel = if (fromCamera) "Retake" else "Choose another",
+            onRetake = { if (fromCamera) takePhoto() else choosePhoto() },
         )
         Step.REVIEW -> ReviewScreen(
             spec, result, checks, busy, whiten, segFailed, ticked,
@@ -164,7 +171,7 @@ fun App() {
             onBack = { step = Step.ADJUST }, onNext = { step = Step.SAVE },
         )
         Step.SAVE -> SaveScreen(
-            spec, result, busy, whiten && segFailed,
+            spec, result, busy, vm.fourUp, { vm.fourUp = it }, whiten && segFailed,
             onGuide = { guide = it }, onBack = { step = Step.REVIEW }, onStartOver = { startOver() },
         )
     }
@@ -249,13 +256,14 @@ fun AdjustScreen(
     spec: PhotoSpec, b: Bitmap, s: Float, off: Offset, head: HeadMeasure?, checks: List<Check>, busy: Boolean,
     onFrame: (Float) -> Unit, onGesture: (Offset, Offset, Float) -> Unit,
     onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
+    retakeLabel: String, onRetake: () -> Unit,
 ) {
     val ok = head != null && spec.headOk(head) && spec.eyesOk(head)
     StepScaffold(
         "Adjust", "2 of 4", onBack, scroll = false,
         bottom = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onBack, Modifier.weight(1f)) { Text("Retake") }
+                OutlinedButton(onRetake, Modifier.weight(1f)) { Text(retakeLabel, maxLines = 1) }
                 Button(onNext, Modifier.weight(2f)) { Text("Next") }
             }
         },
@@ -372,12 +380,11 @@ fun ReviewScreen(
 
 @Composable
 fun SaveScreen(
-    spec: PhotoSpec, result: Bitmap?, busy: Boolean, bgFailed: Boolean,
+    spec: PhotoSpec, result: Bitmap?, busy: Boolean, fourUp: Boolean, onFourUp: (Boolean) -> Unit, bgFailed: Boolean,
     onGuide: (String) -> Unit, onBack: () -> Unit, onStartOver: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var fourUp by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(result, fourUp) {
         sheet = result?.let { r -> withContext(Dispatchers.Default) { renderPrintSheet(r, fourUp) } }
@@ -414,8 +421,8 @@ fun SaveScreen(
                 Text("Order it as a regular 4×6 photo, then cut along the marks.", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Photos per sheet", style = MaterialTheme.typography.bodyMedium)
-                    FilterChip(!fourUp, { fourUp = false }, { Text("2") })
-                    FilterChip(fourUp, { fourUp = true }, { Text("4") })
+                    FilterChip(!fourUp, { onFourUp(false) }, { Text("2") })
+                    FilterChip(fourUp, { onFourUp(true) }, { Text("4") })
                 }
                 sheet?.let { sh ->
                     Image(remember(sh) { sh.asImageBitmap() }, "4×6 print sheet",
@@ -454,6 +461,7 @@ fun GuidelinesScreen(spec: PhotoSpec, sectionId: String, onBack: () -> Unit) {
     LaunchedEffect(sectionId) { starts[sectionId]?.let { state.scrollToItem(it) } }
     val tm = rememberTextMeasurer()
     val ink = MaterialTheme.colorScheme.onSurface
+    val speaker = rememberSpeaker()
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -465,7 +473,18 @@ fun GuidelinesScreen(spec: PhotoSpec, sectionId: String, onBack: () -> Unit) {
         }
         LazyColumn(state = state, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             spec.guide.forEach { sec ->
-                item { Text(sec.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+                item {
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(sec.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+                        val on = speaker.speaking == sec.id   // resets by itself when reading finishes
+                        TextButton(
+                            onClick = {
+                                if (on) speaker.stop() else speaker.say(spokenSection(sec, spec), sec.id)
+                            },
+                            modifier = Modifier.semantics { contentDescription = if (on) "Stop reading ${sec.title}" else "Read ${sec.title} aloud" },
+                        ) { Text(if (on) "■ Stop" else "▶ Listen") }
+                    }
+                }
                 if (sec.showDiagram) item {
                     Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
                 }
@@ -493,7 +512,7 @@ fun GuidelinesScreen(spec: PhotoSpec, sectionId: String, onBack: () -> Unit) {
 @Composable
 fun GuideCardView(spec: PhotoSpec, card: GuideCard, modifier: Modifier = Modifier) {
     val color = if (card.good) Status.PASS.color else Status.FIX.color
-    Card(modifier) {
+    Card(modifier.clearAndSetSemantics { contentDescription = (if (card.good) "Do: " else "Don't: ") + card.title }) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium)) {
             Canvas(Modifier.fillMaxSize()) { drawExamplePerson(spec, card.look) }
             Box(

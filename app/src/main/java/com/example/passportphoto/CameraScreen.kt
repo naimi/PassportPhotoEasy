@@ -29,6 +29,9 @@ import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.io.File
+import kotlinx.coroutines.delay
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.min
@@ -61,6 +64,15 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
     var front by remember { mutableStateOf(false) }
     var tip by remember { mutableStateOf("Looking for your face…") }
     var good by remember { mutableStateOf(false) }
+    // Spoken hints, for people who can't read the screen (e.g. glasses off for the photo). Remembered between launches.
+    val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
+    var voice by remember { mutableStateOf(prefs.getBoolean("voice", false)) }
+    val speaker = rememberSpeaker()
+    LaunchedEffect(tip, voice) {
+        if (!voice) { speaker.stop(); return@LaunchedEffect }
+        delay(700)                       // let quick back-and-forth changes settle before speaking
+        while (true) { speaker.say(tip.removeSuffix("…")); delay(5000) }
+    }
     val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build() }
     val exec = remember { Executors.newSingleThreadExecutor() }
     val detector = remember {
@@ -102,6 +114,12 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
     Column(Modifier.safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Position your face", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            FilterChip(
+                selected = voice,
+                onClick = { voice = !voice; prefs.edit().putBoolean("voice", voice).apply(); if (!voice) speaker.say("Voice guidance off") },
+                label = { Text(if (voice) "Voice on" else "Voice off") },
+                modifier = Modifier.semantics { contentDescription = if (voice) "Voice guidance on. Tap to turn off." else "Voice guidance off. Tap to turn on." },
+            )
             TextButton(onClick = onTips) { Text("Tips") }
         }
         Box(Modifier.fillMaxWidth().aspectRatio(1f).border(2.dp, MaterialTheme.colorScheme.primary).clipToBounds()) {

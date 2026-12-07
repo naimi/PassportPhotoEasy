@@ -7,6 +7,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -139,19 +142,40 @@ fun DrawScope.drawFramingGuide(spec: PhotoSpec, ok: Boolean = false) {
 }
 
 /** The drawn example person, placed the way a passing photo should be. `look` switches on one mistake at a time
- *  for the guideline cards. */
+ *  for the guideline cards. Coordinates are fractions of the photo: x of the width, y of the height. */
 fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
     val w = size.width; val h = size.height
-    val skin = Color(0xFFE2B48C); val skinShade = Color(0xFFCC9A72)
-    val hair = Color(0xFF3B2A20); val feature = Color(0xFF2B2B2B)
-    val shirt = if (look.whiteShirt) Color(0xFFF7F7F7) else Color(0xFF5B7290)
-    val hairTop = h * spec.ovalTop
-    val chin = h * spec.chin
-    val eyeY = h * (1f - (spec.eyeMin + spec.eyeMax) / 2f)   // middle of the allowed eye range
-    val round = StrokeCap.Round
-    val faceTop = h * 0.17f
+    fun o(x: Float, y: Float) = Offset(w * x, h * y)
+    fun Path.m(x: Float, y: Float) = moveTo(w * x, h * y)
+    fun Path.l(x: Float, y: Float) = lineTo(w * x, h * y)
+    fun Path.q(x1: Float, y1: Float, x: Float, y: Float) = quadraticBezierTo(w * x1, h * y1, w * x, h * y)
+    fun Path.c(x1: Float, y1: Float, x2: Float, y2: Float, x: Float, y: Float) = cubicTo(w * x1, h * y1, w * x2, h * y2, w * x, h * y)
 
-    // Everything stays inside the photo square (shoulders would otherwise spill below it).
+    // Palette.
+    val skinLight = Color(0xFFF0CBA8); val skin = Color(0xFFE2B48C); val skinShade = Color(0xFFC99671)
+    val hairDark = Color(0xFF2E211A); val hairLight = Color(0xFF5A4232)
+    val shirtLight = if (look.whiteShirt) Color(0xFFFAFAFA) else Color(0xFF6A82A3)
+    val shirtDark = if (look.whiteShirt) Color(0xFFEDEDED) else Color(0xFF4C6283)
+    val ink = Color(0xFF2B211C); val lip = Color(0xFFB5685E); val lipDark = Color(0xFF8E4A42)
+
+    val hairTop = spec.ovalTop                              // top of the hair = top of the oval
+    val chin = spec.chin                                    // bottom of the chin = bottom of the oval
+    val eyeY = 1f - (spec.eyeMin + spec.eyeMax) / 2f        // middle of the allowed eye range
+    val faceTop = hairTop + 0.065f
+
+    // Face outline: rounded forehead, cheeks, tapering jaw, soft chin.
+    val face = Path().apply {
+        m(0.5f, faceTop)
+        c(0.60f, faceTop, 0.668f, 0.24f, 0.668f, 0.36f)
+        c(0.668f, 0.48f, 0.65f, 0.56f, 0.60f, 0.63f)
+        c(0.565f, chin - 0.02f, 0.535f, chin, 0.5f, chin)
+        c(0.465f, chin, 0.435f, chin - 0.02f, 0.40f, 0.63f)
+        c(0.35f, 0.56f, 0.332f, 0.48f, 0.332f, 0.36f)
+        c(0.332f, 0.24f, 0.40f, faceTop, 0.5f, faceTop)
+        close()
+    }
+
+    // Everything stays inside the photo square.
     clipRect {
     drawRect(Color.White)
     if (look.busyBackground) {
@@ -161,69 +185,145 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
         drawRect(Color(0xFF8A7F70), Offset(w * 0.06f, 0f), Size(w * 0.03f, h))
     }
 
-    withTransform({ if (look.closeUp) scale(1.45f, 1.45f, Offset(w * 0.5f, h * 0.42f)) }) {
-        if (look.shadow) drawOval(Color.Black.copy(alpha = 0.18f), Offset(w * 0.40f, hairTop + h * 0.03f), Size(w * 0.44f, h * 0.62f))
-        // Shoulders and neck.
-        drawRoundRect(shirt, Offset(w * 0.10f, h * 0.80f), Size(w * 0.80f, h * 0.30f), CornerRadius(w * 0.18f))
-        if (look.whiteShirt) drawRoundRect(Color(0xFFCFCFCF), Offset(w * 0.10f, h * 0.80f), Size(w * 0.80f, h * 0.30f), CornerRadius(w * 0.18f), style = Stroke(w * 0.006f))
-        drawRect(skinShade, Offset(w * 0.44f, chin - h * 0.04f), Size(w * 0.12f, h * 0.15f))
+    withTransform({ if (look.closeUp) scale(1.45f, 1.45f, o(0.5f, 0.42f)) }) {
+        if (look.shadow) drawOval(Color.Black.copy(alpha = 0.16f), o(0.40f, hairTop + 0.03f), Size(w * 0.44f, h * 0.64f))
 
-        rotate(look.tilt, Offset(w * 0.5f, chin)) {
-            // Hair behind the head, ears, face, hairline.
-            drawOval(hair, Offset(w * 0.30f, hairTop), Size(w * 0.40f, h * 0.42f))
-            drawOval(skinShade, Offset(w * 0.315f, h * 0.36f), Size(w * 0.05f, h * 0.10f))
-            drawOval(skinShade, Offset(w * 0.635f, h * 0.36f), Size(w * 0.05f, h * 0.10f))
-            drawOval(skin, Offset(w * 0.335f, faceTop), Size(w * 0.33f, chin - faceTop))
-            if (look.shadow) drawArc(Color.Black.copy(alpha = 0.28f), -90f, 180f, true, Offset(w * 0.335f, faceTop), Size(w * 0.33f, chin - faceTop))
-            drawArc(hair, 180f, 180f, true, Offset(w * 0.325f, hairTop + h * 0.02f), Size(w * 0.35f, h * 0.17f))
+        // Shoulders with a crew-neck collar.
+        val shirt = Path().apply {
+            m(0.06f, 1.02f); l(0.06f, 0.93f)
+            c(0.09f, 0.84f, 0.24f, 0.80f, 0.40f, 0.785f)
+            l(0.60f, 0.785f)
+            c(0.76f, 0.80f, 0.91f, 0.84f, 0.94f, 0.93f)
+            l(0.94f, 1.02f); close()
+        }
+        drawPath(shirt, Brush.verticalGradient(listOf(shirtLight, shirtDark), h * 0.78f, h))
+        if (look.whiteShirt) drawPath(shirt, Color(0xFFCFCFCF), style = Stroke(w * 0.006f))
+        // Neck, with a shadow under the jaw.
+        val neck = Path().apply {
+            m(0.44f, 0.60f); l(0.56f, 0.60f)
+            c(0.56f, 0.70f, 0.575f, 0.77f, 0.59f, 0.80f)
+            q(0.5f, 0.84f, 0.41f, 0.80f)
+            c(0.425f, 0.77f, 0.44f, 0.70f, 0.44f, 0.60f); close()
+        }
+        drawPath(neck, skinShade)
+        drawPath(neck, Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent), h * (chin - 0.01f), h * (chin + 0.07f)))
+        // Collar band.
+        drawPath(Path().apply { m(0.405f, 0.795f); q(0.5f, 0.85f, 0.595f, 0.795f) }, shirtDark, style = Stroke(w * 0.014f, cap = StrokeCap.Round))
 
-            // Brows and eyes.
-            val bw = w * 0.010f
-            drawLine(hair, Offset(w * 0.40f, eyeY - h * 0.04f), Offset(w * 0.46f, eyeY - h * 0.045f), bw, cap = round)
-            drawLine(hair, Offset(w * 0.54f, eyeY - h * 0.045f), Offset(w * 0.60f, eyeY - h * 0.04f), bw, cap = round)
-            for (ex in listOf(w * 0.4325f, w * 0.5675f)) {
+        rotate(look.tilt, o(0.5f, chin)) {
+            // Hair behind the head.
+            val back = Path().apply {
+                m(0.338f, 0.40f)
+                c(0.30f, 0.36f, 0.29f, 0.26f, 0.32f, 0.20f)
+                c(0.35f, 0.14f, 0.42f, hairTop, 0.5f, hairTop)
+                c(0.58f, hairTop, 0.65f, 0.14f, 0.68f, 0.20f)
+                c(0.71f, 0.26f, 0.70f, 0.36f, 0.662f, 0.40f)
+                l(0.5f, 0.40f); close()
+            }
+            drawPath(back, Brush.verticalGradient(listOf(hairLight, hairDark), h * hairTop, h * 0.40f))
+
+            // Ears.
+            for ((x, dir) in listOf(0.334f to -1f, 0.666f to 1f)) {
+                drawOval(skinShade, o(x - 0.026f, 0.355f), Size(w * 0.052f, h * 0.105f))
+                drawArc(skin.copy(alpha = 0.8f), if (dir < 0) 100f else -80f, 160f, false,
+                    o(x - 0.014f, 0.375f), Size(w * 0.028f, h * 0.06f), style = Stroke(w * 0.006f, cap = StrokeCap.Round))
+            }
+
+            // Face with soft shading, then cheeks.
+            drawPath(face, Brush.radialGradient(listOf(skinLight, skin, skinShade), o(0.47f, 0.37f), w * 0.26f))
+            if (look.shadow) clipPath(face) { drawRect(Color.Black.copy(alpha = 0.26f), o(0.5f, 0f), Size(w * 0.5f, h)) }
+
+            // Hair over the forehead, parted on one side, with a few highlight strands.
+            val fringe = Path().apply {
+                m(0.332f, 0.34f)
+                c(0.325f, 0.18f, 0.42f, hairTop + 0.015f, 0.52f, hairTop + 0.015f)
+                c(0.63f, hairTop + 0.015f, 0.678f, 0.19f, 0.668f, 0.34f)
+                c(0.65f, 0.25f, 0.60f, faceTop + 0.05f, 0.53f, faceTop + 0.045f)
+                c(0.46f, faceTop + 0.04f, 0.37f, 0.24f, 0.332f, 0.34f); close()
+            }
+            drawPath(fringe, Brush.verticalGradient(listOf(hairLight, hairDark), h * hairTop, h * 0.30f))
+            val strand = Stroke(w * 0.005f, cap = StrokeCap.Round)
+            drawPath(Path().apply { m(0.40f, 0.17f); q(0.46f, hairTop + 0.03f, 0.55f, hairTop + 0.035f) }, hairLight.copy(alpha = 0.7f), style = strand)
+            drawPath(Path().apply { m(0.56f, 0.15f); q(0.63f, 0.17f, 0.655f, 0.25f) }, hairLight.copy(alpha = 0.6f), style = strand)
+
+            // Eyebrows: arched, round-ended strokes.
+            val brow = Stroke(w * 0.010f, cap = StrokeCap.Round)
+            drawPath(Path().apply { m(0.392f, eyeY - 0.033f); q(0.43f, eyeY - 0.052f, 0.468f, eyeY - 0.040f) }, hairLight, style = brow)
+            drawPath(Path().apply { m(0.532f, eyeY - 0.040f); q(0.57f, eyeY - 0.052f, 0.608f, eyeY - 0.033f) }, hairLight, style = brow)
+
+            // Eyes.
+            for (ex in listOf(0.4325f, 0.5675f)) {
                 if (look.eyesClosed) {
-                    drawArc(feature, 20f, 140f, false, Offset(ex - w * 0.028f, eyeY - h * 0.02f), Size(w * 0.056f, h * 0.03f), style = Stroke(w * 0.007f, cap = round))
+                    drawPath(Path().apply { m(ex - 0.032f, eyeY); q(ex, eyeY + 0.016f, ex + 0.032f, eyeY) }, ink, style = Stroke(w * 0.006f, cap = StrokeCap.Round))
+                    for (dx in listOf(-0.018f, 0f, 0.018f))
+                        drawLine(ink, o(ex + dx, eyeY + 0.008f), o(ex + dx * 1.2f, eyeY + 0.018f), w * 0.004f, cap = StrokeCap.Round)
                 } else {
-                    drawOval(Color.White, Offset(ex - w * 0.0275f, eyeY - h * 0.015f), Size(w * 0.055f, h * 0.03f))
-                    drawCircle(feature, w * 0.012f, Offset(ex, eyeY))
+                    val eye = Path().apply {
+                        m(ex - 0.034f, eyeY); q(ex, eyeY - 0.03f, ex + 0.034f, eyeY); q(ex, eyeY + 0.022f, ex - 0.034f, eyeY); close()
+                    }
+                    drawPath(eye, Color(0xFFF8F4F0))
+                    clipPath(eye) {
+                        drawCircle(Color(0xFF6B4630), w * 0.014f, o(ex, eyeY - 0.002f))
+                        drawCircle(Color(0xFF1C1410), w * 0.0065f, o(ex, eyeY - 0.002f))
+                        drawCircle(Color.White, w * 0.0032f, o(ex + 0.005f, eyeY - 0.007f))
+                    }
+                    drawPath(Path().apply { m(ex - 0.036f, eyeY + 0.001f); q(ex, eyeY - 0.032f, ex + 0.036f, eyeY + 0.001f) }, ink, style = Stroke(w * 0.006f, cap = StrokeCap.Round))
+                    drawPath(Path().apply { m(ex - 0.026f, eyeY + 0.008f); q(ex, eyeY + 0.02f, ex + 0.026f, eyeY + 0.008f) }, skinShade, style = Stroke(w * 0.003f, cap = StrokeCap.Round))
                 }
             }
-            // Nose.
-            drawLine(skinShade, Offset(w * 0.50f, eyeY + h * 0.03f), Offset(w * 0.49f, eyeY + h * 0.11f), w * 0.008f, cap = round)
-            drawLine(skinShade, Offset(w * 0.48f, eyeY + h * 0.115f), Offset(w * 0.515f, eyeY + h * 0.115f), w * 0.008f, cap = round)
+
+            // Nose: bridge line, soft tip shading, nostrils.
+            drawPath(Path().apply { m(0.512f, eyeY + 0.055f); q(0.518f, eyeY + 0.08f, 0.522f, eyeY + 0.096f) }, skinShade.copy(alpha = 0.6f), style = Stroke(w * 0.005f, cap = StrokeCap.Round))
+            drawOval(skinShade.copy(alpha = 0.35f), o(0.475f, eyeY + 0.088f), Size(w * 0.05f, h * 0.028f))
+            for (nx in listOf(0.485f, 0.515f)) drawOval(skinShade, o(nx - 0.009f, eyeY + 0.104f), Size(w * 0.018f, h * 0.009f))
+
             // Mouth.
-            val lip = Color(0xFFA0574F); val my = h * 0.61f
+            val my = 0.595f
             when {
                 look.teeth -> {
-                    drawArc(lip, 0f, 180f, true, Offset(w * 0.435f, my - h * 0.03f), Size(w * 0.13f, h * 0.075f))
-                    drawArc(Color.White, 0f, 180f, true, Offset(w * 0.445f, my - h * 0.02f), Size(w * 0.11f, h * 0.045f))
+                    val open = Path().apply { m(0.438f, my - 0.008f); q(0.5f, my + 0.002f, 0.562f, my - 0.008f); q(0.5f, my + 0.065f, 0.438f, my - 0.008f); close() }
+                    drawPath(open, lipDark)
+                    clipPath(open) { drawRect(Color.White, o(0.43f, my - 0.01f), Size(w * 0.14f, h * 0.022f)) }
+                    drawPath(open, lip, style = Stroke(w * 0.006f))
                 }
-                look.smile -> drawArc(lip, 20f, 140f, false, Offset(w * 0.445f, my - h * 0.03f), Size(w * 0.11f, h * 0.05f), style = Stroke(w * 0.010f, cap = round))
-                else -> drawLine(lip, Offset(w * 0.455f, my), Offset(w * 0.545f, my), w * 0.010f, cap = round)
+                look.smile -> {
+                    drawPath(Path().apply { m(0.448f, my - 0.008f); q(0.5f, my + 0.022f, 0.552f, my - 0.008f) }, lipDark, style = Stroke(w * 0.006f, cap = StrokeCap.Round))
+                    drawPath(Path().apply { m(0.468f, my + 0.012f); q(0.5f, my + 0.026f, 0.532f, my + 0.012f) }, lip, style = Stroke(w * 0.008f, cap = StrokeCap.Round))
+                }
+                else -> {
+                    drawPath(Path().apply { m(0.456f, my); q(0.478f, my - 0.012f, 0.5f, my - 0.006f); q(0.522f, my - 0.012f, 0.544f, my); q(0.5f, my + 0.004f, 0.456f, my); close() }, lip)
+                    drawPath(Path().apply { m(0.462f, my + 0.002f); q(0.5f, my + 0.026f, 0.538f, my + 0.002f); close() }, lip.copy(alpha = 0.85f))
+                    drawPath(Path().apply { m(0.454f, my + 0.001f); q(0.5f, my + 0.006f, 0.546f, my + 0.001f) }, lipDark, style = Stroke(w * 0.004f, cap = StrokeCap.Round))
+                }
             }
 
             // Accessories.
-            if (look.hairOverEyes) drawOval(hair, Offset(w * 0.34f, faceTop + h * 0.02f), Size(w * 0.17f, eyeY - faceTop + h * 0.03f))
+            if (look.hairOverEyes) {
+                val lock = Path().apply { m(0.36f, 0.20f); c(0.33f, 0.30f, 0.37f, eyeY + 0.03f, 0.47f, eyeY + 0.045f); c(0.49f, 0.33f, 0.48f, 0.24f, 0.46f, 0.18f); close() }
+                drawPath(lock, Brush.verticalGradient(listOf(hairLight, hairDark), h * 0.18f, h * (eyeY + 0.04f)))
+            }
             if (look.glasses) {
-                val g = Stroke(w * 0.008f)
-                for (ex in listOf(w * 0.4325f, w * 0.5675f))
-                    drawRoundRect(feature, Offset(ex - w * 0.045f, eyeY - h * 0.035f), Size(w * 0.09f, h * 0.065f), CornerRadius(w * 0.02f), style = g)
-                drawLine(feature, Offset(w * 0.4775f, eyeY - h * 0.01f), Offset(w * 0.5225f, eyeY - h * 0.01f), w * 0.008f)
+                val frame = Stroke(w * 0.008f)
+                for (ex in listOf(0.4325f, 0.5675f))
+                    drawRoundRect(ink, o(ex - 0.048f, eyeY - 0.034f), Size(w * 0.096f, h * 0.066f), CornerRadius(w * 0.022f), style = frame)
+                drawLine(ink, o(0.4805f, eyeY - 0.012f), o(0.5195f, eyeY - 0.012f), w * 0.008f)
+                drawLine(ink, o(0.3845f, eyeY - 0.015f), o(0.336f, eyeY - 0.005f), w * 0.007f)
+                drawLine(ink, o(0.6155f, eyeY - 0.015f), o(0.664f, eyeY - 0.005f), w * 0.007f)
             }
             if (look.hat) {
                 val hat = Color(0xFF7A3E3E)
-                drawArc(hat, 180f, 180f, true, Offset(w * 0.30f, hairTop - h * 0.04f), Size(w * 0.40f, h * 0.26f))
-                drawRoundRect(hat, Offset(w * 0.24f, hairTop + h * 0.085f), Size(w * 0.52f, h * 0.035f), CornerRadius(w * 0.02f))
+                drawArc(hat, 180f, 180f, true, o(0.30f, hairTop - 0.04f), Size(w * 0.40f, h * 0.26f))
+                drawRoundRect(hat, o(0.24f, hairTop + 0.085f), Size(w * 0.52f, h * 0.035f), CornerRadius(w * 0.02f))
             }
             if (look.headphones) {
                 val hp = Color(0xFF333A45)
-                drawArc(hp, 180f, 180f, false, Offset(w * 0.29f, hairTop - h * 0.02f), Size(w * 0.42f, h * 0.44f), style = Stroke(w * 0.025f))
-                drawRoundRect(hp, Offset(w * 0.27f, h * 0.35f), Size(w * 0.07f, h * 0.12f), CornerRadius(w * 0.02f))
-                drawRoundRect(hp, Offset(w * 0.66f, h * 0.35f), Size(w * 0.07f, h * 0.12f), CornerRadius(w * 0.02f))
+                drawArc(hp, 180f, 180f, false, o(0.29f, hairTop - 0.02f), Size(w * 0.42f, h * 0.44f), style = Stroke(w * 0.025f))
+                drawRoundRect(hp, o(0.27f, 0.35f), Size(w * 0.07f, h * 0.12f), CornerRadius(w * 0.02f))
+                drawRoundRect(hp, o(0.66f, 0.35f), Size(w * 0.07f, h * 0.12f), CornerRadius(w * 0.02f))
             }
         }
-    }    }
+    }
+    }
 }
 
 /** Example diagram: the person in the photo square, dashed lines at the top of the hair and the chin,

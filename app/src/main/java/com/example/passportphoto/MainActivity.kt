@@ -192,6 +192,7 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
         }
 
         val px = IntArray(n); src.getPixels(px, 0, w, 0, 0, w, h)
+
         val r = FloatArray(n) { AColor.red(px[it]).toFloat() }
         val g = FloatArray(n) { AColor.green(px[it]).toFloat() }
         val b = FloatArray(n) { AColor.blue(px[it]).toFloat() }
@@ -329,6 +330,49 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
             }
             // Second pass: re-estimate background excluding pixels now known to be hair.
             if (pass == 0) bg = localMean(FloatArray(n) { if (alpha[it] < 0.05f) 1f else 0f })
+        }
+
+        // 4b. Colour-model cleanup near the outline. The coarse mask can spill over background objects beside the head
+        //     and shoulders (door panels, frames, shelves). Learn which colours belong to the background and which to the
+        //     person (from the person's interior, away from the edges), then whiten edge pixels whose colour is common in
+        //     the background but rare on the person. Colours seen in neither (e.g. dark hair on a light wall) are kept.
+        run {
+            val edgeR = max(8, (w * 0.08f).roundToInt())
+            val nearBg = boxSum(FloatArray(n) { if (ma[it] < 0.5f) 1f else 0f }, w, h, edgeR)
+            fun bin(p: Int) = ((p shr 20 and 0xF) shl 8) or ((p shr 12 and 0xF) shl 4) or (p shr 4 and 0xF)
+            val fgH = FloatArray(4096); val bgH = FloatArray(4096)
+            for (i in 0 until n) {
+                if (ma[i] > 0.95f && nearBg[i] <= 0f) fgH[bin(px[i])]++
+                else if (ma[i] < 0.05f) bgH[bin(px[i])]++
+            }
+            // Spread each histogram to neighbouring colour bins so near-identical shades count too.
+            fun smooth(hh: FloatArray): FloatArray {
+                val out = FloatArray(4096)
+                for (r in 0 until 16) for (g in 0 until 16) for (b in 0 until 16) {
+                    var sum = 0f
+                    for (dr in -1..1) for (dg in -1..1) for (db in -1..1) {
+                        val rr = r + dr; val gg = g + dg; val bb = b + db
+                        if (rr in 0..15 && gg in 0..15 && bb in 0..15) sum += hh[(rr shl 8) or (gg shl 4) or bb]
+                    }
+                    out[(r shl 8) or (g shl 4) or b] = sum
+                }
+                return out
+            }
+            val fgS = smooth(fgH); val bgS = smooth(bgH)
+            val fgT = fgS.sum(); val bgT = bgS.sum()
+            if (fgT > 0f && bgT > 0f) {
+                val cap = FloatArray(n) { 1f }
+                for (i in 0 until n) {
+                    if (nearBg[i] <= 0f || alpha[i] <= 0f || inFace(i)) continue
+                    val k = bin(px[i])
+                    val pf = (fgS[k] + 1f) / (fgT + 4096f); val pb = (bgS[k] + 1f) / (bgT + 4096f)
+                    val ratio = pf / (pf + pb)                       // 0 = clearly background colour, 1 = clearly person
+                    cap[i] = ((ratio - 0.12f) / 0.23f).coerceIn(0f, 1f)
+                }
+                // Light spatial smoothing so the cleanup doesn't leave speckles.
+                val sm = boxSum(cap, w, h, 2); val cnt = boxSum(FloatArray(n) { 1f }, w, h, 2)
+                for (i in 0 until n) alpha[i] = min(alpha[i], sm[i] / cnt[i])
+            }
         }
 
         // 5. Composite with colour decontamination: replace the background *behind* the hair
