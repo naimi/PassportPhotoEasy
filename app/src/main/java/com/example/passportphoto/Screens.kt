@@ -123,7 +123,7 @@ fun App() {
             delay(300)
             busy = true
             val (c, ok) = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, whiten) }
-            segFailed = !ok; result = c
+            segFailed = ok != null; vm.segMsg = ok; result = c
             val m = withContext(Dispatchers.Default) { measureHead(c) }
             head = m
             checks = headChecks(m, spec) + withContext(Dispatchers.Default) { analyze(c) }
@@ -166,13 +166,22 @@ fun App() {
             onRetake = { if (fromCamera) takePhoto() else choosePhoto() },
         )
         Step.REVIEW -> ReviewScreen(
-            spec, result, checks, busy, whiten, segFailed, ticked,
+            spec, result, checks, busy, whiten, segFailed, vm.segMsg, ticked,
             onWhiten = { whiten = it }, onGuide = { guide = it },
             onBack = { step = Step.ADJUST }, onNext = { step = Step.SAVE },
         )
         Step.SAVE -> SaveScreen(
             spec, result, busy, vm.fourUp, { vm.fourUp = it }, whiten && segFailed,
             onGuide = { guide = it }, onBack = { step = Step.REVIEW }, onStartOver = { startOver() },
+            // Debug builds only: keep the original, the plain crop and the result for background testing.
+            onSavedDigital = { after ->
+                val orig = bmp
+                if (orig != null && isDebugBuild(ctx)) {
+                    var before = cropSquare(orig, off, s, frame)
+                    if (before.width > 1200) before = Bitmap.createScaledBitmap(before, 1200, 1200, true)
+                    saveTestCopies(ctx, orig, before, after)
+                }
+            },
         )
     }
 }
@@ -304,7 +313,7 @@ fun AdjustScreen(
 
 @Composable
 fun ReviewScreen(
-    spec: PhotoSpec, result: Bitmap?, checks: List<Check>, busy: Boolean, whiten: Boolean, segFailed: Boolean,
+    spec: PhotoSpec, result: Bitmap?, checks: List<Check>, busy: Boolean, whiten: Boolean, segFailed: Boolean, segMsg: String?,
     ticked: MutableList<Int>, onWhiten: (Boolean) -> Unit, onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
 ) {
     var showPassed by remember { mutableStateOf(false) }
@@ -326,7 +335,7 @@ fun ReviewScreen(
             Text("White background", Modifier.weight(1f))
             InfoButton("About white background") { showDisclaimer = true }
         }
-        if (segFailed && whiten) Text("Couldn’t replace the background, so the original is kept.", color = Status.FIX.color, style = MaterialTheme.typography.bodySmall)
+        if (segFailed && whiten) Text(segMsg ?: "Couldn’t replace the background, so the original is kept.", color = Status.FIX.color, style = MaterialTheme.typography.bodySmall)
 
         if (!busy && checks.isNotEmpty()) {
             val issues = checks.filter { it.status != Status.PASS }
@@ -382,6 +391,7 @@ fun ReviewScreen(
 fun SaveScreen(
     spec: PhotoSpec, result: Bitmap?, busy: Boolean, fourUp: Boolean, onFourUp: (Boolean) -> Unit, bgFailed: Boolean,
     onGuide: (String) -> Unit, onBack: () -> Unit, onStartOver: () -> Unit,
+    onSavedDigital: (Bitmap) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -405,7 +415,7 @@ fun SaveScreen(
                 Button(enabled = canSave, onClick = {
                     val r = result ?: return@Button
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { savePhoto(ctx, r) }
+                        val ok = withContext(Dispatchers.IO) { savePhoto(ctx, r).also { if (it) onSavedDigital(r) } }
                         toast(if (ok) "Saved to Pictures/PassportPhoto" else "Couldn’t save the photo")
                     }
                 }) { Text("Save photo") }

@@ -29,6 +29,7 @@ class PhotoState : ViewModel() {
     // Latest analysis of the crop.
     var result by mutableStateOf<Bitmap?>(null)
     var segFailed by mutableStateOf(false)
+    var segMsg by mutableStateOf<String?>(null)       // why the white background wasn't applied, if it wasn't
     var head by mutableStateOf<HeadMeasure?>(null)
     var checks by mutableStateOf(listOf<Check>())
     var busy by mutableStateOf(false)

@@ -88,7 +88,10 @@ val US_PASSPORT = PhotoSpec(
                 GuideCard(true, "Someone else takes it"),
                 GuideCard(false, "Arm's-length selfie", Look(closeUp = true)),
             ),
-            notes = listOf("Selfies taken too close make your head the wrong size. Ask someone to take it, standing a few steps back."),
+            notes = listOf(
+                "Selfies taken too close make your head the wrong size. Ask someone to take it, standing a few steps back.",
+                "Stand, or sit on a stool or low-backed chair, so no chair back shows beside your shoulders.",
+            ),
         ),
         GuideSection(
             Sections.POSE, "Pose and expression",
@@ -179,6 +182,7 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
             notes = listOf(
                 "Ask someone to take the photo from a few steps back. Selfies taken too close make your head the wrong size.",
                 "Applying inside India? The Passport Seva Kendra takes your photo at the appointment, so you don’t need one.",
+                "Stand, or sit on a stool or low-backed chair, so no chair back shows beside your shoulders.",
             ),
         ),
         GuideSection(

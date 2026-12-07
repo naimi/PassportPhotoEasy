@@ -63,6 +63,8 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
@@ -172,10 +174,42 @@ suspend fun personMask(src: Bitmap): Triple<FloatArray, Int, Int> {
     } finally { seg.close() }
 }
 
-suspend fun placeOnWhite(src: Bitmap): Bitmap {
+/** Which model outlines the person. SUBJECT falls back to SELFIE if its model isn't downloaded yet. */
+enum class SegEngine { SELFIE, SUBJECT }
+
+class NoFaceException : Exception("No face found")
+
+// Full-resolution person mask from ML Kit Subject Segmentation (model downloaded by Google Play services).
+// Returns null if the model isn't available yet or the result has an unexpected size, so callers can fall back.
+suspend fun subjectMask(src: Bitmap): FloatArray? {
+    val seg = SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
+    return try {
+        val res = suspendCancellableCoroutine { cont ->
+            seg.process(InputImage.fromBitmap(src, 0))
+                .addOnSuccessListener { cont.resume(it) }
+                .addOnFailureListener { cont.resumeWithException(it) }
+        }
+        val buf = res.foregroundConfidenceMask ?: return null
+        buf.rewind()
+        if (buf.remaining() != src.width * src.height) return null
+        FloatArray(buf.remaining()) { buf.get() }
+    } catch (e: Exception) { null } finally { seg.close() }
+}
+
+/**
+ * Replace the background with white. `engine` picks the outline model; `refine` runs the extra cleanup steps
+ * (hair matting, gaps between curls, colour-model cleanup) on top of it. Throws NoFaceException if there's no face.
+ *
+ * The app uses SUBJECT without refine: on the test photos (doors, cabinets, frames, curly and tied-back hair) its
+ * full-resolution mask alone beat the selfie mask plus all the cleanup. If the subject model isn't downloaded yet,
+ * it falls back to SELFIE with the cleanup.
+ */
+suspend fun placeOnWhite(src: Bitmap, engine: SegEngine = SegEngine.SELFIE, refine: Boolean = true): Bitmap {
+    val rawFace = detectFace(src) ?: throw NoFaceException()
     run {
-        val (mask, mw, mh) = personMask(src)
         val w = src.width; val h = src.height; val n = w * h
+        val subject = if (engine == SegEngine.SUBJECT) subjectMask(src)?.also { keepLargestRegion(it, w, h) } else null
+        val (mask, mw, mh) = if (subject != null) Triple(subject, w, h) else personMask(src)
 
         // 1. Upsample the coarse ML Kit mask to image size (bilinear).
         val ma = FloatArray(n)
@@ -196,6 +230,16 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
         val r = FloatArray(n) { AColor.red(px[it]).toFloat() }
         val g = FloatArray(n) { AColor.green(px[it]).toFloat() }
         val b = FloatArray(n) { AColor.blue(px[it]).toFloat() }
+
+        // Plain mode: use the mask as-is, blending each pixel towards white by (1 - mask).
+        // Only with the full-resolution subject mask; the coarse selfie mask always needs the cleanup steps below.
+        if (!refine && subject != null) {
+            for (i in 0 until n) {
+                val a = ma[i].coerceIn(0f, 1f); val k = 1f - a
+                px[i] = AColor.rgb((r[i] * a + 255f * k).roundToInt(), (g[i] * a + 255f * k).roundToInt(), (b[i] * a + 255f * k).roundToInt())
+            }
+            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        }
 
         // 2. Uncertain band: the model's fuzzy zone plus a ring just outside the person,
         //    where frizzy strands the model missed usually live.
@@ -231,12 +275,12 @@ suspend fun placeOnWhite(src: Bitmap): Bitmap {
         if (hasHair) { hR /= hN; hG /= hN; hB /= hN }
 
         // Face box: never colour-matte the face itself, even where skin is close to the wall colour.
-        val face = detectFace(src)?.let {
+        val face = rawFace.let {
             // Padded, not shrunk: the outer cheeks sit right next to the hair and must stay protected.
             val mx = it.width() * 0.1f; val my = it.height() * 0.05f
             android.graphics.RectF(it.left - mx, it.top.toFloat(), it.right + mx, it.bottom + my)
         }
-        fun inFace(i: Int) = face != null && face.contains((i % w).toFloat(), (i / w).toFloat())
+        fun inFace(i: Int) = face.contains((i % w).toFloat(), (i / w).toFloat())
 
         // Wall showing through gaps *inside* curly hair: the model marks these as fully "person".
         // Treat confident-person pixels near the outline as uncertain too, so matting can whiten them.
@@ -463,16 +507,37 @@ fun boxSum(src: FloatArray, w: Int, h: Int, rad: Int): FloatArray {
 }
 
 // Final output: square crop, capped at 1200 px, optionally on white. Second value is false if white replacement failed.
-suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, frame: Float, whiten: Boolean): Pair<Bitmap, Boolean> {
+// Second value: null if fine, otherwise why the white background wasn't applied (the plain crop is returned).
+suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, frame: Float, whiten: Boolean): Pair<Bitmap, String?> {
     var c = cropSquare(b, off, s, frame)
     if (c.width > 1200) c = Bitmap.createScaledBitmap(c, 1200, 1200, true)
-    if (!whiten) return c to true
-    return try { placeOnWhite(c) to true } catch (e: Exception) { c to false }
+    if (!whiten) return c to null
+    return try { placeOnWhite(c, SegEngine.SUBJECT, refine = false) to null }
+    catch (e: NoFaceException) { c to "No face found, so the background wasn’t replaced." }
+    catch (e: Exception) { c to "Couldn’t replace the background, so the original is kept." }
 }
 
 fun savePhoto(ctx: Context, c: Bitmap): Boolean {
     val bmp = if (c.width > 1200) Bitmap.createScaledBitmap(c, 1200, 1200, true) else c
     return saveJpeg(ctx, bmp, "passport-photo-${System.currentTimeMillis()}.jpg")
+}
+
+fun isDebugBuild(ctx: Context) = ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+// Debug builds only (see caller): writes the inputs and output of a save into the app's test folder,
+// <external files>/tests/, so the batch test can re-run them. Same timestamp ties the three files together:
+//   tests/app-<t>.jpg                     full original photo (batch test input)
+//   tests/out-app/app-<t>_before.jpg      square crop without background replacement
+//   tests/out-app/app-<t>_after.jpg       what was saved to the gallery
+fun saveTestCopies(ctx: Context, original: Bitmap, before: Bitmap, after: Bitmap) {
+    try {
+        val dir = File(ctx.getExternalFilesDir(null), "tests"); val out = File(dir, "out-app").apply { mkdirs() }
+        val t = System.currentTimeMillis()
+        fun put(b: Bitmap, f: File) = f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        put(original, File(dir, "app-$t.jpg"))
+        put(before, File(out, "app-${t}_before.jpg"))
+        put(after, File(out, "app-${t}_after.jpg"))
+    } catch (e: Exception) { /* test copies are best-effort */ }
 }
 
 fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Boolean {
