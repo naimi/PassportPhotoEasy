@@ -53,6 +53,9 @@ class BackgroundBatchTest {
         inputs.firstOrNull()?.let { (_, b) -> Log.i(TAG, "subject model ready: ${subjectMask(b) != null}") }
 
         for ((name, crop) in inputs) {
+            val m = measureHead(crop)
+            Log.i(TAG, "$name lighting (cheekDiff ${m?.cheekDiff}): " +
+                analyze(crop, crop, m?.cheekDiff).drop(2).joinToString(" | ") { "${it.status}: ${it.title}" })
             val results = mutableListOf(crop)
             for ((label, engine, refine) in variants) {
                 val t0 = System.currentTimeMillis()

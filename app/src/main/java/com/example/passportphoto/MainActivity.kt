@@ -109,7 +109,10 @@ fun cropSquare(b: Bitmap, off: Offset, s: Float, frame: Float): Bitmap {
     return Bitmap.createBitmap(b, x, y, side, side)
 }
 
-fun analyze(c: Bitmap): List<Check> {
+// `c` is the final photo (maybe with the white background); `orig` is the same crop before any background change.
+// Lighting is judged on `orig`, so a replaced white background can't hide or fake a lighting problem.
+// `cheekDiff` (from measureHead, skin-only) replaces the half-frame comparison for side lighting when available.
+fun analyze(c: Bitmap, orig: Bitmap = c, cheekDiff: Float? = null): List<Check> {
     val out = mutableListOf<Check>()
     if (c.width >= 600) out += Check(Status.PASS, "Resolution ${min(c.width, 1200)} × ${min(c.width, 1200)} px", "Needs 600 to 1200 pixels square.")
     else out += Check(Status.FIX, "Too small: ${c.width} px across", "Zoom out or retake. Upscaling isn’t allowed.")
@@ -130,17 +133,44 @@ fun analyze(c: Bitmap): List<Check> {
         else -> Check(Status.FIX, "Background is too dark or busy", "Stand in front of a plain white or off-white wall.")
     }
 
+    val go = if (orig === c) g else {
+        val to = Bitmap.createScaledBitmap(orig, n, n, true)
+        val po = IntArray(n * n); to.getPixels(po, 0, n, 0, 0, n, n)
+        FloatArray(n * n) { 0.2126f * AColor.red(po[it]) + 0.7152f * AColor.green(po[it]) + 0.0722f * AColor.blue(po[it]) }
+    }
+
     var l = 0f; var r = 0f; var k = 0
     for (y in (n * 0.25).toInt() until (n * 0.7).toInt()) {
-        for (x in (n * 0.3).toInt() until (n * 0.5).toInt()) l += g[y * n + x]
-        for (x in (n * 0.5).toInt() until (n * 0.7).toInt()) r += g[y * n + x]
+        for (x in (n * 0.3).toInt() until (n * 0.5).toInt()) l += go[y * n + x]
+        for (x in (n * 0.5).toInt() until (n * 0.7).toInt()) r += go[y * n + x]
         k += (n * 0.2).toInt()
     }
-    val diff = abs(l - r) / k / max(1f, (l + r) / (2f * k))
+    // Side lighting. Prefer the cheek comparison: on the 13 test photos the 6 side-lit ones measured 0.45–0.59 and
+    // the even ones 0.01–0.10, and it ignores hair. The half-frame fallback is used when no face was found.
+    val diff = cheekDiff ?: (abs(l - r) / k / max(1f, (l + r) / (2f * k)))
     out += when {
         diff < 0.15f -> Check(Status.PASS, "Lighting looks even across the face")
         diff < 0.3f -> Check(Status.CHECK, "One side of the face is brighter", "Face a window or lamp so both sides get equal light.")
         else -> Check(Status.FIX, "One side of the face is much brighter", "Face a window or lamp so both sides get equal light.")
+    }
+
+    // Backlit: a window or lamp behind the person leaves the face dim and flat against a bright background.
+    // Calibrated on 13 test photos: the two backlit ones had face spread 9–12 and a highlight gap of 90–98;
+    // every other photo had spread ≥ 20 and gap ≤ 81.
+    run {
+        val face = ArrayList<Float>(); val bg = ArrayList<Float>()
+        for (y in 0 until n) for (x in 0 until n) {
+            val v = go[y * n + x]
+            if (y >= n * 0.30 && y < n * 0.60 && x >= n * 0.38 && x < n * 0.62) face += v
+            else if (y < n * 0.12 || x < n * 0.08 || x > n * 0.92) bg += v
+        }
+        face.sort(); bg.sort()
+        val fMean = face.average().toFloat()
+        val fSd = sqrt(face.fold(0f) { a, v -> a + (v - fMean) * (v - fMean) } / face.size)
+        val gap = bg[(bg.size - 1) * 9 / 10] - face[(face.size - 1) * 9 / 10]   // brightest background vs brightest face
+        out += if (fSd < 16f && gap > 85f)
+            Check(Status.FIX, "Light is behind you", "Your face is in shadow. Face the window or a lamp instead of having it behind you.")
+        else Check(Status.PASS, "Face is well lit, not backlit")
     }
 
     var lm = 0f; var lc = 0; val lap = ArrayList<Float>()

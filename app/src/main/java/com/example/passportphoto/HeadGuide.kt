@@ -31,7 +31,10 @@ object Guide {
 }
 
 /** Measured positions as fractions of the photo height from the top. */
-data class HeadMeasure(val top: Float, val chin: Float, val eyes: Float) {
+data class HeadMeasure(
+    val top: Float, val chin: Float, val eyes: Float,
+    val cheekDiff: Float? = null,   // brightness difference between the cheeks, relative to their average (0 = even)
+) {
     val head get() = chin - top
     val eyesFromBottom get() = 1f - eyes
 }
@@ -62,7 +65,27 @@ suspend fun measureHead(c: Bitmap): HeadMeasure? {
     }
     if (top < 0) return null
     val maskTop = top / mh.toFloat()
-    return HeadMeasure(refineHairTop(img, maskTop, bb), chin / h, eyes / h)
+    return HeadMeasure(refineHairTop(img, maskTop, bb), chin / h, eyes / h, cheekDiff(img, face))
+}
+
+// Side lighting: compare the brightness of a small skin patch on each cheek (from face landmarks), so hair or
+// background beside the face can't skew it. Returns |left - right| / average, or null if the cheeks weren't found.
+fun cheekDiff(img: Bitmap, face: com.google.mlkit.vision.face.Face): Float? {
+    val lc = face.getLandmark(FaceLandmark.LEFT_CHEEK)?.position ?: return null
+    val rc = face.getLandmark(FaceLandmark.RIGHT_CHEEK)?.position ?: return null
+    val rad = max(2, (face.boundingBox.width() * 0.07f).roundToInt())
+    fun patch(cx: Float, cy: Float): Float {
+        var sum = 0f; var cnt = 0
+        for (y in (cy - rad).roundToInt()..(cy + rad).roundToInt()) for (x in (cx - rad).roundToInt()..(cx + rad).roundToInt()) {
+            if (x !in 0 until img.width || y !in 0 until img.height) continue
+            val p = img.getPixel(x, y)
+            sum += 0.2126f * android.graphics.Color.red(p) + 0.7152f * android.graphics.Color.green(p) + 0.0722f * android.graphics.Color.blue(p)
+            cnt++
+        }
+        return if (cnt > 0) sum / cnt else 0f
+    }
+    val l = patch(lc.x, lc.y); val r = patch(rc.x, rc.y)
+    return kotlin.math.abs(l - r) / max(1f, (l + r) / 2f)
 }
 
 // The coarse cutout often spills onto the wall above the head. Sample the wall colour around the cutout's

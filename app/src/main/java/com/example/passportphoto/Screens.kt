@@ -126,7 +126,11 @@ fun App() {
             segFailed = ok != null; vm.segMsg = ok; result = c
             val m = withContext(Dispatchers.Default) { measureHead(c) }
             head = m
-            checks = headChecks(m, spec) + withContext(Dispatchers.Default) { analyze(c) }
+            // Lighting checks look at the crop before any background change.
+            val plain = if (!whiten) c else withContext(Dispatchers.Default) {
+                cropSquare(b, off, s, frame).let { if (it.width > 1200) Bitmap.createScaledBitmap(it, 1200, 1200, true) else it }
+            }
+            checks = headChecks(m, spec) + withContext(Dispatchers.Default) { analyze(c, plain, m?.cheekDiff) }
             busy = false
         }
     }
