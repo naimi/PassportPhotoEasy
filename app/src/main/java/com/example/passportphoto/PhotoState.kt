@@ -14,7 +14,7 @@ import androidx.lifecycle.ViewModel
  * (dark-mode switch, font size or language change, folding a foldable), not just rotation.
  */
 class PhotoState : ViewModel() {
-    var step by mutableStateOf(Step.START)
+    var step by mutableStateOf(Step.CHOOSE)
     var guide by mutableStateOf<String?>(null)        // open guideline section, or null
 
     // Photo and crop.
@@ -25,6 +25,7 @@ class PhotoState : ViewModel() {
     var needsCenter by mutableStateOf(false)
     var whiten by mutableStateOf(false)
     var fromCamera by mutableStateOf(false)            // where the current photo came from, for Retake
+    var takenAt by mutableStateOf<Long?>(null)         // when a gallery photo was taken (EXIF), if known
 
     // Latest analysis of the crop.
     var result by mutableStateOf<Bitmap?>(null)

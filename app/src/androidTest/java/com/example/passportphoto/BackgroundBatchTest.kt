@@ -43,6 +43,15 @@ class BackgroundBatchTest {
             else (dir.listFiles { f -> f.isFile && f.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp") } ?: emptyArray())
                 .sortedBy { it.name }.mapNotNull { f -> decodeScaled(f)?.let { f.nameWithoutExtension to frameLikeApp(it) } }
         Log.i(TAG, "Running ${inputs.size} photos")
+        // Print sheets for the non-square sizes, from a centre crop of the first photo in each shape.
+        inputs.firstOrNull()?.let { (_, sq) ->
+            for (sp in listOf(STANDARD_35X45, STANDARD_50X70)) {
+                val cw = (sq.height * sp.aspect).toInt()
+                val c = Bitmap.createBitmap(sq, (sq.width - cw) / 2, 0, cw, sq.height)
+                save(renderPrintSheet(c, sp), File(out, "sheet_${sp.name.replace(" ", "")}.jpg"))
+                Log.i(TAG, "${sp.name}: ${copiesPerSheet(sp)} per sheet")
+            }
+        }
 
         // label, outline model, run the extra cleanup steps?
         val variants = listOf(
@@ -54,8 +63,12 @@ class BackgroundBatchTest {
 
         for ((name, crop) in inputs) {
             val m = measureHead(crop)
+            Log.i(TAG, "$name photo checks (India): chin=${m?.chin} " +
+                photoChecks(INDIA_PASSPORT_ABROAD, m, crop, true, null).joinToString(" | ") { "${it.status}: ${it.title}" })
+            Log.i(TAG, "$name pose: eyes=${m?.eyesOpen} smile=${m?.smiling} roll=${m?.roll} yaw=${m?.yaw} pitch=${m?.pitch} -> " +
+                poseChecks(m, INDIA_PASSPORT_ABROAD).joinToString(" | ") { "${it.status}: ${it.title}" })
             Log.i(TAG, "$name lighting (cheekDiff ${m?.cheekDiff}): " +
-                analyze(crop, crop, m?.cheekDiff).drop(2).joinToString(" | ") { "${it.status}: ${it.title}" })
+                analyze(crop, crop, m?.cheekDiff).drop(1).joinToString(" | ") { "${it.status}: ${it.title}" })
             val results = mutableListOf(crop)
             for ((label, engine, refine) in variants) {
                 val t0 = System.currentTimeMillis()
@@ -63,6 +76,7 @@ class BackgroundBatchTest {
                         catch (e: Exception) { Log.e(TAG, "$name/$label failed", e); null }
                 Log.i(TAG, "$name/$label: ${System.currentTimeMillis() - t0} ms")
                 if (r != null) save(r, File(out, "${name}_$label.jpg"))
+                if (r != null && label == "subject_plain") Log.i(TAG, "$name white-bg background check: " + analyze(r, crop)[1].title)
                 results += r ?: blank(crop)
             }
             // before | selfie | subject | subject_plain

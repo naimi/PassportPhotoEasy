@@ -1,7 +1,7 @@
 package com.example.passportphoto
 
 // Everything country-specific lives here, so adding a document (e.g. Indian passport) means adding a PhotoSpec.
-// All positions are fractions of the photo height. The app currently assumes a square photo.
+// All positions are fractions of the photo height. Photos can be any shape: width/height in mm gives the aspect.
 
 /** How the example person is drawn on a guideline card. Defaults = a correct photo. */
 data class Look(
@@ -37,15 +37,24 @@ data class PhotoSpec(
     val smileAllowed: Boolean,      // false: the camera asks for a neutral expression
     val whiteBgNote: String,        // shown behind the ⓘ next to the white-background switch
     val digitalNote: String,        // subtitle of the "Digital photo" card on the Save screen
-    val sizeLabel: String,          // printed on the diagram's dimension lines
+    val sizeLabel: String,          // printed on the diagram's width dimension line
+    val heightLabel: String? = null, // printed on the height line; null = same as sizeLabel (square)
+    val widthMm: Float = 50.8f, val heightMm: Float = 50.8f,
+    val eyeCheck: Boolean = true,   // false: eye height isn't checked (ranges only used to draw the example)
+    val headStrict: Boolean = true, // false: head size outside the range is a warning, not a failure (typical, not official)
+    val sizeText: String = "2 × 2 in (51 × 51 mm)",   // shown on the document picker
+    val forWhat: String = "",       // one line on the document picker: who it's for
     val summary: String,            // one line under the start-screen diagram
     val headMin: Float, val headMax: Float,   // chin to top of hair
     val eyeMin: Float, val eyeMax: Float,     // eyes, measured from the bottom
     val chin: Float,                // framing target for the chin line (from the top)
     val pixelMin: Int, val pixelMax: Int,
-    val manualChecks: List<String>,
+    val manualChecks: List<String>,  // always shown; the app adds "taken in 6 months" / "no editing" when it can't tell
+    val colouredTop: Boolean = false,   // check the top isn't white (stands out from a white background)
+    val shoulders: Boolean = false,     // check the shoulders are in the photo
     val guide: List<GuideSection>,
 ) {
+    val aspect get() = widthMm / heightMm
     val topHigh get() = chin - headMax   // top of hair for the biggest allowed head
     val topLow get() = chin - headMin    // top of hair for the smallest allowed head
     val ovalTop get() = (topHigh + topLow) / 2f
@@ -60,6 +69,7 @@ data class PhotoSpec(
 // Head 1–1⅜ in of 2 in = 50–69%; eyes 1⅛–1⅜ in from the bottom = 56–69%.
 val US_PASSPORT = PhotoSpec(
     name = "US passport",
+    forWhat = "New passports and renewals, by mail or online",
     smileAllowed = true,
     whiteBgNote = "The State Department rejects photos changed with software, filters, or AI, and hasn’t clearly said " +
         "whether background replacement is allowed. A real white wall is the safest choice.",
@@ -71,11 +81,8 @@ val US_PASSPORT = PhotoSpec(
     chin = 0.70f,
     pixelMin = 600, pixelMax = 1200,
     manualChecks = listOf(
-        "Eyes open, mouth closed (a natural smile is fine)",
-        "Facing the camera, head straight",
         "No glasses, hat, or headphones",
-        "Taken in the last 6 months",
-        "No filters, editing, or AI",
+        "Mouth closed (a natural smile is fine)",
     ),
     guide = listOf(
         GuideSection(
@@ -150,6 +157,7 @@ val US_PASSPORT = PhotoSpec(
 // Applications made inside India (Passport Seva) may use a different, non-square size; not supported yet.
 val INDIA_PASSPORT_ABROAD = PhotoSpec(
     name = "Indian passport (abroad)",
+    forWhat = "Applying through an Indian embassy, consulate or VFS outside India",
     smileAllowed = false,
     whiteBgNote = "Altered photos can be rejected, and Indian missions haven’t said whether background replacement is " +
         "allowed. A real white wall is the safest choice.",
@@ -161,13 +169,10 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
     chin = 0.70f,
     pixelMin = 600, pixelMax = 1200,
     manualChecks = listOf(
-        "Eyes open, neutral expression, no smile",
-        "Facing the camera, head straight, shoulders visible",
         "No glasses, and no flash reflection",
-        "Wearing a coloured top, not white",
-        "Taken in the last 6 months",
-        "No filters, editing, or AI",
     ),
+    colouredTop = true,
+    shoulders = true,
     guide = listOf(
         GuideSection(
             Sections.SETUP, "Setting up",
@@ -229,4 +234,73 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
     ),
 )
 
-val SPECS = listOf(US_PASSPORT, INDIA_PASSPORT_ABROAD)
+// A plain standard size, for forms that only state "2 × 2 in": general photo rules, no country-specific ones.
+// Geometry reuses the common 2 × 2 in head (50–69%) and eye (56–69%) ranges; the guide tells people to check their form.
+val STANDARD_2X2 = US_PASSPORT.copy(
+    name = "2 × 2 in",
+    forWhat = "Any form that asks for a 2 × 2 inch photo",
+    summary = "2 × 2 in · plain white background",
+    whiteBgNote = "Many offices reject photos changed with software, filters, or AI. A real white wall is the safest choice.",
+    digitalNote = "Square JPEG, up to 1200 px. Check your form for any file size limits.",
+    manualChecks = listOf("No glasses, hat, or headphones", "Neutral expression or a natural smile, mouth closed"),
+    guide = US_PASSPORT.guide.map { sec ->
+        when (sec.id) {
+            Sections.APPEARANCE -> sec.copy(notes = listOf(
+                "Use a recent photo.",
+                "Don't use filters, editing apps, or AI.",
+            ))
+            Sections.SIZE -> sec.copy(notes = listOf(
+                "Photo: 2 × 2 in (51 × 51 mm).",
+                "Head about 50–69% of the height, chin to top of hair. This is the usual rule for 2 × 2 in photos; check your form for its exact rules.",
+            ))
+            else -> sec
+        }
+    },
+)
+
+// Size guidelines shared by the non-square standard sizes; head range filled in per size.
+private fun standardSizeGuide(size: String, head: String) = STANDARD_2X2.guide.map { sec ->
+    if (sec.id == Sections.SIZE) sec.copy(notes = listOf(
+        "Photo: $size.",
+        "Head typically $head of the height, chin to top of hair. Rules differ between forms, so check yours.",
+    )) else sec
+}
+
+// Head ranges below are typical values for these sizes (not from one official source), so they're checked as
+// warnings only (headStrict = false) and eye height isn't checked. Eye ranges are only used to draw the example.
+val STANDARD_35X45 = STANDARD_2X2.copy(
+    name = "35 × 45 mm", sizeText = "35 × 45 mm (1.38 × 1.77 in)",
+    forWhat = "Common in the UK, Europe, India and many visa forms",
+    summary = "35 × 45 mm · plain light background",
+    digitalNote = "JPEG, up to 1200 px tall. Check your form for any file size limits.",
+    sizeLabel = "35 mm", heightLabel = "45 mm", widthMm = 35f, heightMm = 45f,
+    // Head 29–36 mm of 45 mm: covers the UK (29–34 mm) and Schengen visa centres (32–36 mm). Oval aims ~72%.
+    headMin = 0.64f, headMax = 0.80f, chin = 0.84f,
+    eyeMin = 0.54f, eyeMax = 0.61f, eyeCheck = false, headStrict = false,
+    pixelMin = 413,
+    guide = standardSizeGuide("35 × 45 mm", "29–36 mm (64–80%): about 29–34 mm for the UK, 32–36 mm for Schengen visas"),
+)
+val STANDARD_50X70 = STANDARD_2X2.copy(
+    name = "50 × 70 mm", sizeText = "50 × 70 mm (1.97 × 2.76 in)",
+    forWhat = "Used for example by Canadian passports",
+    summary = "50 × 70 mm · plain light background",
+    digitalNote = "JPEG, up to 1200 px tall. Check your form for any file size limits.",
+    sizeLabel = "50 mm", heightLabel = "70 mm", widthMm = 50f, heightMm = 70f,
+    headMin = 0.44f, headMax = 0.51f, chin = 0.68f,     // head 31–36 mm of 70 mm
+    eyeMin = 0.55f, eyeMax = 0.61f, eyeCheck = false, headStrict = false,
+    pixelMin = 591,
+    guide = standardSizeGuide("50 × 70 mm", "31–36 mm (44–51%)"),
+)
+
+/**
+ * Framing used on the camera screen for every document and size: square, head about 60% of the height.
+ * Tall formats like 35 × 45 mm need the head to fill ~72% of the photo; framing that tightly in the camera means
+ * holding the phone close, which distorts the face. So the camera always leaves comfortable room, and the Adjust
+ * step crops to the chosen size automatically (see autoFrame in Screens.kt).
+ */
+val CAPTURE_FRAMING get() = US_PASSPORT
+
+/** Documents with their own rules (the dropdown) and plain standard sizes (the list below it). */
+val DOCUMENTS = listOf(US_PASSPORT, INDIA_PASSPORT_ABROAD)
+val STANDARD_SIZES = listOf(STANDARD_2X2, STANDARD_35X45, STANDARD_50X70)
+val SPECS = DOCUMENTS + STANDARD_SIZES

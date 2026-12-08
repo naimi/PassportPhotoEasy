@@ -34,6 +34,10 @@ object Guide {
 data class HeadMeasure(
     val top: Float, val chin: Float, val eyes: Float,
     val cheekDiff: Float? = null,   // brightness difference between the cheeks, relative to their average (0 = even)
+    val eyesOpen: Float? = null,    // lower of the two eye-open probabilities (0–1)
+    val smiling: Float? = null,     // smiling probability (0–1)
+    val roll: Float = 0f, val yaw: Float = 0f, val pitch: Float = 0f,   // head angles in degrees
+    val centerX: Float = 0.5f,      // face centre, as a fraction of the width
 ) {
     val head get() = chin - top
     val eyesFromBottom get() = 1f - eyes
@@ -41,7 +45,10 @@ data class HeadMeasure(
 
 // Top of hair comes from the person cutout; chin and eyes from face detection. Runs on a ≤ 512 px copy for speed.
 suspend fun measureHead(c: Bitmap): HeadMeasure? {
-    val img = if (c.width > 512) Bitmap.createScaledBitmap(c, 512, 512, true) else c
+    val img = if (max(c.width, c.height) > 512) {
+        val k = 512f / max(c.width, c.height)
+        Bitmap.createScaledBitmap(c, (c.width * k).roundToInt(), (c.height * k).roundToInt(), true)
+    } else c
     val face = largestFace(img, details = true) ?: return null
     val h = img.height.toFloat()
 
@@ -65,7 +72,12 @@ suspend fun measureHead(c: Bitmap): HeadMeasure? {
     }
     if (top < 0) return null
     val maskTop = top / mh.toFloat()
-    return HeadMeasure(refineHairTop(img, maskTop, bb), chin / h, eyes / h, cheekDiff(img, face))
+    val eyesOpen = listOfNotNull(face.leftEyeOpenProbability, face.rightEyeOpenProbability).minOrNull()
+    return HeadMeasure(
+        refineHairTop(img, maskTop, bb), chin / h, eyes / h, cheekDiff(img, face),
+        eyesOpen, face.smilingProbability, face.headEulerAngleZ, face.headEulerAngleY, face.headEulerAngleX,
+        bb.exactCenterX() / img.width,
+    )
 }
 
 // Side lighting: compare the brightness of a small skin patch on each cheek (from face landmarks), so hair or
@@ -139,11 +151,14 @@ fun headChecks(m: HeadMeasure?, spec: PhotoSpec): List<Check> {
     val lo = (spec.headMin * 100).roundToInt(); val hi = (spec.headMax * 100).roundToInt()
     out += when {
         m.top <= 0.005f -> Check(Status.FIX, "Top of head is cut off", "Pinch to zoom out or drag the photo down.", size)
+        pct < lo && !spec.headStrict -> Check(Status.CHECK, "Head may be too small ($pct%)", "Typically ${spec.headLabel}; check your form. Pinch to zoom in.", size)
+        pct > hi && !spec.headStrict -> Check(Status.CHECK, "Head may be too large ($pct%)", "Typically ${spec.headLabel}; check your form. Pinch to zoom out.", size)
         pct < lo -> Check(Status.FIX, "Head too small ($pct%)", "Needs ${spec.headLabel}. Pinch to zoom in.", size)
         pct > hi -> Check(Status.FIX, "Head too large ($pct%)", "Needs ${spec.headLabel}. Pinch to zoom out.", size)
         pct <= lo + 2 || pct >= hi - 2 -> Check(Status.CHECK, "Head size $pct%: close to the limit", "Needs ${spec.headLabel}. Aim for the middle of the oval.", size)
         else -> Check(Status.PASS, "Head size $pct%", "Needs ${spec.headLabel}, chin to top of hair.", size)
     }
+    if (!spec.eyeCheck) return out
     val eye = (m.eyesFromBottom * 100).roundToInt()
     out += when {
         m.eyesFromBottom < spec.eyeMin -> Check(Status.FIX, "Eyes too low ($eye% from bottom)", "Needs ${spec.eyeLabel}. Drag the photo up.", size)
@@ -153,21 +168,87 @@ fun headChecks(m: HeadMeasure?, spec: PhotoSpec): List<Check> {
     return out
 }
 
+/** Eyes, expression and head angle, judged on the taken photo (the camera only checks framing). */
+fun poseChecks(m: HeadMeasure?, spec: PhotoSpec): List<Check> {
+    if (m == null) return emptyList()   // headChecks already reports that no face was measured
+    val pose = Sections.POSE
+    val out = mutableListOf<Check>()
+    m.eyesOpen?.let { e ->
+        out += when {
+            e < 0.3f -> Check(Status.FIX, "Eyes may be closed", "Retake with both eyes open.", pose)
+            e < 0.6f -> Check(Status.CHECK, "Eyes may be half closed", "Make sure both eyes are fully open.", pose)
+            else -> Check(Status.PASS, "Eyes open", section = pose)
+        }
+    }
+    m.smiling?.let { sm ->
+        out += when {
+            !spec.smileAllowed && sm > 0.7f -> Check(Status.FIX, "Smiling", "A neutral expression is required. Retake without smiling.", pose)
+            !spec.smileAllowed && sm > 0.45f -> Check(Status.CHECK, "May be smiling", "A neutral expression is required.", pose)
+            spec.smileAllowed && sm > 0.9f -> Check(Status.CHECK, "Big smile", "A natural smile is fine, but keep your mouth closed.", pose)
+            else -> Check(Status.PASS, if (spec.smileAllowed) "Expression looks fine" else "Neutral expression", section = pose)
+        }
+    }
+    // Thresholds from 12 test selfies: roll ≤ 1.4°, yaw ≤ 5.4°, pitch 2–9° (phone held a little below eye level).
+    val tilt = kotlin.math.abs(m.roll); val turn = kotlin.math.abs(m.yaw); val updown = kotlin.math.abs(m.pitch)
+    out += when {
+        tilt > 7f -> Check(Status.FIX, "Head is tilted", "Keep your head level and retake.", pose)
+        turn > 12f -> Check(Status.FIX, "Not facing the camera", "Look straight at the camera and retake.", pose)
+        updown > 14f -> Check(Status.FIX, "Camera isn’t at eye level", "Hold the camera level with your eyes and retake.", pose)
+        tilt > 4f || turn > 8f -> Check(Status.CHECK, "Head slightly turned or tilted", "Face the camera straight on, head level.", pose)
+        updown > 8f -> Check(Status.CHECK, "Camera a little below or above eye level", "For best results, hold the camera level with your eyes.", pose)
+        else -> Check(Status.PASS, "Facing the camera, head straight", section = pose)
+    }
+    return out
+}
+
+/**
+ * Draw `block` in the 2 × 2 in reference layout (US passport geometry, in an h × h square) and fit it to `spec`:
+ * centred horizontally, scaled so the head is the right size, and moved so the chin lands on spec.chin.
+ * Lets one drawing serve every photo size. For the US passport itself this is the identity.
+ */
+inline fun DrawScope.inPersonLayout(spec: PhotoSpec, crossinline block: DrawScope.() -> Unit) {
+    val w = size.width; val h = size.height; val ref = US_PASSPORT
+    val k = (spec.chin - spec.ovalTop) / (ref.chin - ref.ovalTop)
+    val dx = (w - h) / 2f
+    withTransform({
+        translate(0f, (spec.chin - ref.chin) * h)
+        scale(k, k, Offset(dx + 0.5f * h, ref.chin * h))
+        translate(dx, 0f)
+    }) { block() }
+}
+
 /** Framing guide: one oval for the head. Hair top at its top edge and chin at its bottom gives a mid-range head
  *  with the eyes in range. Turns green once the measured photo passes. */
-fun DrawScope.drawFramingGuide(spec: PhotoSpec, ok: Boolean = false) {
-    val w = size.width; val h = size.height
-    val top = h * spec.ovalTop
-    drawOval(
-        if (ok) Status.PASS.color else Guide.headColor, Offset(w * 0.29f, top), Size(w * 0.42f, h * spec.chin - top),
-        style = Stroke(3.dp.toPx(), pathEffect = if (ok) null else PathEffect.dashPathEffect(floatArrayOf(24f, 16f)))
-    )
+fun DrawScope.drawFramingGuide(spec: PhotoSpec, ok: Boolean = false) = inPersonLayout(spec) {
+    val h = size.height; val w = h          // drawn in the 2 × 2 in reference layout (see inPersonLayout)
+    val ref = US_PASSPORT
+    val top = h * ref.ovalTop
+    val color = if (ok) Status.PASS.color else Guide.headColor
+    val stroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round, pathEffect = if (ok) null else PathEffect.dashPathEffect(floatArrayOf(24f, 16f)))
+    drawOval(color, Offset(w * 0.29f, top), Size(w * 0.42f, h * ref.chin - top), style = stroke)
+    // Neck and shoulders below the oval, so the head stays straight and the shoulders are in the photo.
+    val chin = ref.chin
+    // Neck about 22% of the frame wide (roughly half the face width). The neck lines start where the oval is that
+    // wide, so they join the oval instead of hanging off its narrow bottom tip.
+    val neck = 0.11f; val rx = 0.21f
+    val cy = (ref.ovalTop + chin) / 2f; val ry = (chin - ref.ovalTop) / 2f
+    val neckTop = cy + ry * kotlin.math.sqrt(1f - (neck / rx) * (neck / rx))
+    val shoulders = Path().apply {
+        for (side in listOf(-1f, 1f)) {
+            fun x(f: Float) = w * (0.5f + side * f)
+            moveTo(x(neck), h * neckTop)
+            cubicTo(x(neck), h * (chin + 0.04f), x(neck + 0.005f), h * (chin + 0.08f), x(0.17f), h * (chin + 0.10f))
+            cubicTo(x(0.30f), h * (chin + 0.115f), x(0.43f), h * (chin + 0.15f), x(0.49f), h * (chin + 0.24f))   // shoulder, out to the side
+        }
+    }
+    drawPath(shoulders, color, style = stroke)
 }
 
 /** The drawn example person, placed the way a passing photo should be. `look` switches on one mistake at a time
  *  for the guideline cards. Coordinates are fractions of the photo: x of the width, y of the height. */
 fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
-    val w = size.width; val h = size.height
+    // The person is drawn in the 2 × 2 in reference layout (an h × h square) and fitted to `spec` by inPersonLayout.
+    val fullW = size.width; val h = size.height; val w = h
     fun o(x: Float, y: Float) = Offset(w * x, h * y)
     fun Path.m(x: Float, y: Float) = moveTo(w * x, h * y)
     fun Path.l(x: Float, y: Float) = lineTo(w * x, h * y)
@@ -181,9 +262,10 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
     val shirtDark = if (look.whiteShirt) Color(0xFFEDEDED) else Color(0xFF4C6283)
     val ink = Color(0xFF2B211C); val lip = Color(0xFFB5685E); val lipDark = Color(0xFF8E4A42)
 
-    val hairTop = spec.ovalTop                              // top of the hair = top of the oval
-    val chin = spec.chin                                    // bottom of the chin = bottom of the oval
-    val eyeY = 1f - (spec.eyeMin + spec.eyeMax) / 2f        // middle of the allowed eye range
+    val ref = US_PASSPORT
+    val hairTop = ref.ovalTop                               // top of the hair = top of the oval
+    val chin = ref.chin                                     // bottom of the chin = bottom of the oval
+    val eyeY = 1f - (ref.eyeMin + ref.eyeMax) / 2f          // middle of the allowed eye range
     val faceTop = hairTop + 0.065f
 
     // Face outline: rounded forehead, cheeks, tapering jaw, soft chin.
@@ -204,10 +286,11 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
     if (look.busyBackground) {
         drawRect(Color(0xFFD9D4CC))
         var y = 0f
-        while (y < h) { drawRect(Color(0xFFB9B1A5), Offset(0f, y), Size(w, h * 0.025f)); y += h * 0.07f }
-        drawRect(Color(0xFF8A7F70), Offset(w * 0.06f, 0f), Size(w * 0.03f, h))
+        while (y < h) { drawRect(Color(0xFFB9B1A5), Offset(0f, y), Size(fullW, h * 0.025f)); y += h * 0.07f }
+        drawRect(Color(0xFF8A7F70), Offset(fullW * 0.06f, 0f), Size(fullW * 0.03f, h))
     }
 
+    inPersonLayout(spec) {
     withTransform({ if (look.closeUp) scale(1.45f, 1.45f, o(0.5f, 0.42f)) }) {
         if (look.shadow) drawOval(Color.Black.copy(alpha = 0.16f), o(0.40f, hairTop + 0.03f), Size(w * 0.44f, h * 0.64f))
 
@@ -347,18 +430,22 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
         }
     }
     }
+    }
 }
 
-/** Example diagram: the person in the photo square, dashed lines at the top of the hair and the chin,
+/** Example diagram: the person in the photo (in the size's shape), dashed lines at the top of the hair and the chin,
  *  a head-height bracket on the left, and dimension lines. `ink` is the theme text colour. */
 fun DrawScope.drawExampleDiagram(tm: TextMeasurer, ink: Color, spec: PhotoSpec) {
     val w = size.width
     val style = TextStyle(color = ink, fontSize = 13.sp)
-    val dim = tm.measure(spec.sizeLabel, style)
-    // Photo plus the dimension line beneath it, centred vertically in whatever height the frame has.
-    val side = w * 0.66f; val left = w * 0.20f
-    val top = ((size.height - (side + w * 0.05f + dim.size.height / 2f)) / 2f).coerceAtLeast(w * 0.02f)
-    val right = left + side; val bottom = top + side
+    val dim = tm.measure(spec.sizeLabel, style)                          // width label
+    val dimH = tm.measure(spec.heightLabel ?: spec.sizeLabel, style)     // height label
+    // Photo (in the size's shape) plus the dimension line beneath it, centred in whatever space the frame has.
+    val side = w * 0.66f
+    val photoH = side; val photoW = side * spec.aspect
+    val left = w * 0.20f + (side - photoW) / 2f
+    val top = ((size.height - (photoH + w * 0.05f + dim.size.height / 2f)) / 2f).coerceAtLeast(w * 0.02f)
+    val right = left + photoW; val bottom = top + photoH
     val thin = 1.dp.toPx(); val tick = w * 0.025f
     val dash = PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
 
@@ -366,10 +453,10 @@ fun DrawScope.drawExampleDiagram(tm: TextMeasurer, ink: Color, spec: PhotoSpec) 
         drawExamplePerson(spec)
         drawFramingGuide(spec, ok = true)
     }
-    drawRect(ink, Offset(left, top), Size(side, side), style = Stroke(thin))
+    drawRect(ink, Offset(left, top), Size(photoW, photoH), style = Stroke(thin))
 
-    val hairY = top + side * spec.ovalTop
-    val chinY = top + side * spec.chin
+    val hairY = top + photoH * spec.ovalTop
+    val chinY = top + photoH * spec.chin
     for (y in listOf(hairY, chinY)) drawLine(ink.copy(alpha = 0.7f), Offset(left, y), Offset(right, y), thin, pathEffect = dash)
 
     val bx = left - w * 0.07f
@@ -390,12 +477,12 @@ fun DrawScope.drawExampleDiagram(tm: TextMeasurer, ink: Color, spec: PhotoSpec) 
     drawLine(ink, Offset(right, dy - tick), Offset(right, dy + tick), thin)
     drawText(dim, topLeft = Offset(cx - dim.size.width / 2f, dy - dim.size.height / 2f))
     val dx = right + w * 0.05f
-    val gapY = dim.size.width / 2f + w * 0.02f; val cy = (top + bottom) / 2f
+    val gapY = dimH.size.width / 2f + w * 0.02f; val cy = (top + bottom) / 2f
     drawLine(ink, Offset(dx, top), Offset(dx, cy - gapY), thin)
     drawLine(ink, Offset(dx, cy + gapY), Offset(dx, bottom), thin)
     drawLine(ink, Offset(dx - tick, top), Offset(dx + tick, top), thin)
     drawLine(ink, Offset(dx - tick, bottom), Offset(dx + tick, bottom), thin)
     rotate(-90f, Offset(dx, cy)) {
-        drawText(dim, topLeft = Offset(dx - dim.size.width / 2f, cy - dim.size.height / 2f))
+        drawText(dimH, topLeft = Offset(dx - dimH.size.width / 2f, cy - dimH.size.height / 2f))
     }
 }

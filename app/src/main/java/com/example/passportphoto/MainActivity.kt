@@ -98,15 +98,29 @@ fun decode(ctx: Context, uri: Uri): Bitmap =
         if (max(info.size.width, info.size.height) > 4096) dec.setTargetSampleSize(2)
     }
 
-fun clampOff(o: Offset, s: Float, b: Bitmap, frame: Float) = Offset(
-    o.x.coerceIn(frame - b.width * s, 0f), o.y.coerceIn(frame - b.height * s, 0f)
+// Keep the photo covering the whole frame (fw × fh on screen) while it's dragged. `s` = screen px per photo px.
+fun clampOff(o: Offset, s: Float, b: Bitmap, fw: Float, fh: Float) = Offset(
+    o.x.coerceIn(fw - b.width * s, 0f), o.y.coerceIn(fh - b.height * s, 0f)
 )
 
-fun cropSquare(b: Bitmap, off: Offset, s: Float, frame: Float): Bitmap {
-    val side = (frame / s).roundToInt().coerceIn(1, min(b.width, b.height))
-    val x = (-off.x / s).roundToInt().coerceIn(0, b.width - side)
-    val y = (-off.y / s).roundToInt().coerceIn(0, b.height - side)
-    return Bitmap.createBitmap(b, x, y, side, side)
+// Smallest scale at which the photo still covers the whole frame.
+fun coverScale(b: Bitmap, fw: Float, fh: Float) = max(fw / b.width, fh / b.height)
+
+// The part of the photo visible in the frame, at the photo's own resolution.
+fun cropFrame(b: Bitmap, off: Offset, s: Float, fw: Float, fh: Float): Bitmap {
+    val cw = (fw / s).roundToInt().coerceIn(1, b.width)
+    val ch = (fh / s).roundToInt().coerceIn(1, b.height)
+    val x = (-off.x / s).roundToInt().coerceIn(0, b.width - cw)
+    val y = (-off.y / s).roundToInt().coerceIn(0, b.height - ch)
+    return Bitmap.createBitmap(b, x, y, cw, ch)
+}
+
+// Cap the long side at 1200 px, keeping the shape.
+fun capSize(c: Bitmap, maxSide: Int = 1200): Bitmap {
+    val long = max(c.width, c.height)
+    if (long <= maxSide) return c
+    val k = maxSide.toFloat() / long
+    return Bitmap.createScaledBitmap(c, (c.width * k).roundToInt(), (c.height * k).roundToInt(), true)
 }
 
 // `c` is the final photo (maybe with the white background); `orig` is the same crop before any background change.
@@ -114,22 +128,24 @@ fun cropSquare(b: Bitmap, off: Offset, s: Float, frame: Float): Bitmap {
 // `cheekDiff` (from measureHead, skin-only) replaces the half-frame comparison for side lighting when available.
 fun analyze(c: Bitmap, orig: Bitmap = c, cheekDiff: Float? = null): List<Check> {
     val out = mutableListOf<Check>()
-    if (c.width >= 600) out += Check(Status.PASS, "Resolution ${min(c.width, 1200)} × ${min(c.width, 1200)} px", "Needs 600 to 1200 pixels square.")
-    else out += Check(Status.FIX, "Too small: ${c.width} px across", "Zoom out or retake. Upscaling isn’t allowed.")
+    if (min(c.width, c.height) >= 600) out += Check(Status.PASS, "Resolution ${c.width} × ${c.height} px", "Needs at least 600 pixels on the short side.")
+    else out += Check(Status.FIX, "Too small: ${c.width} × ${c.height} px", "Zoom out or retake. Upscaling isn’t allowed.")
 
     val n = 160
     val t = Bitmap.createScaledBitmap(c, n, n, true)
     val px = IntArray(n * n); t.getPixels(px, 0, n, 0, 0, n, n)
     val g = FloatArray(n * n) { 0.2126f * AColor.red(px[it]) + 0.7152f * AColor.green(px[it]) + 0.0722f * AColor.blue(px[it]) }
 
-    var sum = 0f; var sq = 0f; var cnt = 0
-    for (y in 0 until n) for (x in 0 until n) if (y < n * 0.12 || x < n * 0.08 || x > n * 0.92) {
-        val l = g[y * n + x]; sum += l; sq += l * l; cnt++
-    }
-    val mean = sum / cnt; val sd = sqrt(max(0f, sq / cnt - mean * mean))
+    // Background: a strip along the top and sides. Hair often reaches into it, so use the median and the spread of the
+    // middle half (25th–75th percentile) instead of mean and standard deviation, which dark hair would drag down.
+    val strip = ArrayList<Float>()
+    for (y in 0 until n) for (x in 0 until n) if (y < n * 0.12 || x < n * 0.08 || x > n * 0.92) strip += g[y * n + x]
+    strip.sort()
+    fun pct(p: Float) = strip[((strip.size - 1) * p).toInt()]
+    val median = pct(0.5f); val spread = pct(0.75f) - pct(0.25f)
     out += when {
-        mean >= 205 && sd < 25 -> Check(Status.PASS, "Background looks white and even")
-        mean >= 185 -> Check(Status.CHECK, "Background may be grey or uneven", "Move away from the wall and add soft front light. Retake, don’t edit.")
+        median >= 205 && spread < 20 -> Check(Status.PASS, "Background looks white and even")
+        median >= 185 -> Check(Status.CHECK, "Background may be grey or uneven", "Move away from the wall and add soft front light. Retake, don’t edit.")
         else -> Check(Status.FIX, "Background is too dark or busy", "Stand in front of a plain white or off-white wall.")
     }
 
@@ -475,6 +491,7 @@ suspend fun placeOnWhite(src: Bitmap, engine: SegEngine = SegEngine.SELFIE, refi
 suspend fun largestFace(src: Bitmap, details: Boolean = false): Face? {
     val opts = FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
     if (details) opts.setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+        .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
     val det = FaceDetection.getClient(opts.build())
     return try {
         val faces = suspendCancellableCoroutine { cont ->
@@ -536,11 +553,10 @@ fun boxSum(src: FloatArray, w: Int, h: Int, rad: Int): FloatArray {
     return out
 }
 
-// Final output: square crop, capped at 1200 px, optionally on white. Second value is false if white replacement failed.
+// Final output: the framed crop, long side capped at 1200 px, optionally on white.
 // Second value: null if fine, otherwise why the white background wasn't applied (the plain crop is returned).
-suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, frame: Float, whiten: Boolean): Pair<Bitmap, String?> {
-    var c = cropSquare(b, off, s, frame)
-    if (c.width > 1200) c = Bitmap.createScaledBitmap(c, 1200, 1200, true)
+suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, fw: Float, fh: Float, whiten: Boolean): Pair<Bitmap, String?> {
+    val c = capSize(cropFrame(b, off, s, fw, fh))
     if (!whiten) return c to null
     return try { placeOnWhite(c, SegEngine.SUBJECT, refine = false) to null }
     catch (e: NoFaceException) { c to "No face found, so the background wasn’t replaced." }
@@ -548,8 +564,54 @@ suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, frame: Float, whiten: Bo
 }
 
 fun savePhoto(ctx: Context, c: Bitmap): Boolean {
-    val bmp = if (c.width > 1200) Bitmap.createScaledBitmap(c, 1200, 1200, true) else c
-    return saveJpeg(ctx, bmp, "passport-photo-${System.currentTimeMillis()}.jpg")
+    return saveJpeg(ctx, capSize(c), "passport-photo-${System.currentTimeMillis()}.jpg")
+}
+
+// Date the photo was taken, from its EXIF data (gallery photos), or null if it has none.
+fun photoDate(ctx: Context, uri: Uri): Long? = try {
+    ctx.contentResolver.openInputStream(uri)?.use { input ->
+        val ex = android.media.ExifInterface(input)
+        val t = ex.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+            ?: ex.getAttribute(android.media.ExifInterface.TAG_DATETIME) ?: return@use null
+        java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.US).parse(t)?.time
+    }
+} catch (e: Exception) { null }
+
+/**
+ * Checks about the photo itself rather than the face: how recent it is, and (where the document asks) a coloured top
+ * and visible shoulders. `orig` is the crop before any background change; `taken` is null if the date is unknown.
+ */
+fun photoChecks(spec: PhotoSpec, m: HeadMeasure?, orig: Bitmap, fromCamera: Boolean, taken: Long?): List<Check> {
+    val out = mutableListOf<Check>()
+    val appearance = Sections.APPEARANCE
+    when {
+        fromCamera -> out += Check(Status.PASS, "Taken today", section = appearance)
+        taken != null -> {
+            val days = (System.currentTimeMillis() - taken) / 86_400_000L
+            out += if (days > 183) Check(Status.FIX, "Photo is about ${days / 30} months old", "It must be taken in the last 6 months. Take a new one.", appearance)
+            else Check(Status.PASS, "Taken in the last 6 months", section = appearance)
+        }
+    }
+    if (spec.colouredTop) {
+        // Shirt area: bottom of the frame, either side of the neck's centre.
+        val n = 120; val t = Bitmap.createScaledBitmap(orig, n, n, true)
+        val lum = ArrayList<Float>(); val sat = ArrayList<Float>()
+        for (y in (n * 0.88).toInt() until (n * 0.98).toInt()) for (x in (n * 0.20).toInt() until (n * 0.80).toInt()) {
+            val p = t.getPixel(x, y); val r = AColor.red(p); val g = AColor.green(p); val b = AColor.blue(p)
+            lum += 0.2126f * r + 0.7152f * g + 0.0722f * b
+            sat += (maxOf(r, g, b) - minOf(r, g, b)).toFloat()
+        }
+        lum.sort(); sat.sort()
+        val white = lum[lum.size / 2] > 190f && sat[sat.size / 2] < 25f
+        out += if (white) Check(Status.FIX, "Top looks white", "Wear a coloured top so you stand out from the white background.", appearance)
+        else Check(Status.PASS, "Coloured top", section = appearance)
+    }
+    if (spec.shoulders && m != null) {
+        // The chin sits at ~70% of the height when framed in the oval; much lower and the shoulders are cut off.
+        out += if (m.chin > 0.82f) Check(Status.FIX, "Shoulders not visible", "Pinch to zoom out so your shoulders are in the photo.", Sections.SIZE)
+        else Check(Status.PASS, "Shoulders visible", section = Sections.SIZE)
+    }
+    return out
 }
 
 fun isDebugBuild(ctx: Context) = ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -557,7 +619,7 @@ fun isDebugBuild(ctx: Context) = ctx.applicationInfo.flags and android.content.p
 // Debug builds only (see caller): writes the inputs and output of a save into the app's test folder,
 // <external files>/tests/, so the batch test can re-run them. Same timestamp ties the three files together:
 //   tests/app-<t>.jpg                     full original photo (batch test input)
-//   tests/out-app/app-<t>_before.jpg      square crop without background replacement
+//   tests/out-app/app-<t>_before.jpg      framed crop without background replacement
 //   tests/out-app/app-<t>_after.jpg       what was saved to the gallery
 fun saveTestCopies(ctx: Context, original: Bitmap, before: Bitmap, after: Bitmap) {
     try {
@@ -586,6 +648,44 @@ fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Boolean {
 // so kiosks and photo labs print each photo at exactly 2 × 2 in.
 // 2-up (default): photos sit ≥ 0.75 in from every edge so borderless-print cropping can't touch them.
 // 4-up: a 2 × 2 grid fills the full 4 in height, so the top and bottom edges may lose ~1 mm to that cropping.
+/** 4 × 6 in sheet for any size: 2 × 2 in keeps its 2-up/4-up layouts, other sizes get the most copies that fit. */
+fun renderPrintSheet(c: Bitmap, spec: PhotoSpec, fourUp: Boolean = false): Bitmap =
+    if (spec.widthMm == spec.heightMm) renderPrintSheet(c, fourUp) else renderGridSheet(c, spec)
+
+/** How many copies of this size fit on a 4 × 6 in sheet (see renderGridSheet). */
+fun copiesPerSheet(spec: PhotoSpec): Int {
+    if (spec.widthMm == spec.heightMm) return 2
+    val g = gridFor(spec); return g.first * g.second
+}
+
+// Columns and rows on a landscape 6 × 4 in sheet at 300 DPI, ≥ 0.15 in from the edges (borderless prints lose ~1 mm)
+// and 0.1 in between photos for cutting.
+private fun gridFor(spec: PhotoSpec): Pair<Int, Int> {
+    val dpi = 300f; val pw = spec.widthMm / 25.4f * dpi; val ph = spec.heightMm / 25.4f * dpi
+    val margin = 0.15f * dpi; val gap = 0.1f * dpi
+    val cols = ((6 * dpi - 2 * margin + gap) / (pw + gap)).toInt().coerceAtLeast(1)
+    val rows = ((4 * dpi - 2 * margin + gap) / (ph + gap)).toInt().coerceAtLeast(1)
+    return cols to rows
+}
+
+fun renderGridSheet(c: Bitmap, spec: PhotoSpec): Bitmap {
+    val dpi = 300f
+    val sheet = Bitmap.createBitmap((6 * dpi).roundToInt(), (4 * dpi).roundToInt(), Bitmap.Config.ARGB_8888)
+    val cv = Canvas(sheet); cv.drawColor(AColor.WHITE)
+    val pw = spec.widthMm / 25.4f * dpi; val ph = spec.heightMm / 25.4f * dpi; val gap = 0.1f * dpi
+    val (cols, rows) = gridFor(spec)
+    val left = (sheet.width - (cols * pw + (cols - 1) * gap)) / 2; val top = (sheet.height - (rows * ph + (rows - 1) * gap)) / 2
+    val img = Bitmap.createScaledBitmap(c, pw.roundToInt(), ph.roundToInt(), true)
+    val mark = Paint().apply { color = AColor.LTGRAY; strokeWidth = 2f }
+    for (r in 0 until rows) for (col in 0 until cols) {
+        val x = left + col * (pw + gap); val y = top + r * (ph + gap)
+        cv.drawBitmap(img, null, RectF(x, y, x + pw, y + ph), Paint(Paint.FILTER_BITMAP_FLAG))
+        // Thin outline just outside each photo to cut along (the photos' own background is often white too).
+        cv.drawRect(RectF(x - 2f, y - 2f, x + pw + 2f, y + ph + 2f), mark.apply { style = Paint.Style.STROKE })
+    }
+    return sheet
+}
+
 fun renderPrintSheet(c: Bitmap, fourUp: Boolean = false): Bitmap {
     val dpi = 300f
     val sheet = Bitmap.createBitmap((6 * dpi).roundToInt(), (4 * dpi).roundToInt(), Bitmap.Config.ARGB_8888)

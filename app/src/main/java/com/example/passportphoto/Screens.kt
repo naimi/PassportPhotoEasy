@@ -53,11 +53,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-enum class Step { START, CAMERA, ADJUST, REVIEW, SAVE }
+enum class Step { CHOOSE, START, CAMERA, ADJUST, REVIEW, SAVE }
 
 /** The whole app: Start → (Camera) → Adjust → Review → Save, with the guidelines screen on top of any step. */
 @Composable
@@ -82,19 +83,27 @@ fun App() {
     var checks by vm::checks
     var busy by vm::busy
     var fromCamera by vm::fromCamera
+    var takenAt by vm::takenAt
     val ticked = vm.ticked
 
+    // The crop frame is `frame` wide (measured on screen) and frameH tall, in the chosen size's shape.
+    // Read at the moment it's needed: callbacks like onFrame run before the next recomposition, so a value captured
+    // earlier can be stale (it was 0 right after install, which pushed the photo half a frame up).
+    fun frameHNow() = if (frame > 0f) frame / spec.aspect else 0f
+    val frameH = frameHNow()
     fun center() {
         val b = bmp ?: return
         if (frame <= 0f) { needsCenter = true; return }
-        val s = frame / min(b.width, b.height)
+        val fh = frameHNow()
+        val s = coverScale(b, frame, fh)
         zoom = 1f
-        off = clampOff(Offset((frame - b.width * s) / 2, (frame - b.height * s) / 2), s, b, frame)
+        off = clampOff(Offset((frame - b.width * s) / 2, (fh - b.height * s) / 2), s, b, frame, fh)
         needsCenter = false
     }
     fun load(uri: Uri) {
         try {
             bmp = decode(ctx, uri)
+            takenAt = if (fromCamera) null else photoDate(ctx, uri)
             result = null; head = null; checks = emptyList(); segFailed = false; ticked.clear()
             center()
             step = Step.ADJUST
@@ -115,29 +124,53 @@ fun App() {
     val choosePhoto = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     val b = bmp
-    val s = if (b != null && frame > 0) frame / min(b.width, b.height) * zoom else 1f
+    val s = if (b != null && frame > 0) coverScale(b, frame, frameH) * zoom else 1f
+
+    // Automatic framing: find the head in the whole photo, then zoom and move so it has the chosen size's head size
+    // and the chin sits on its chin line. Runs for each new photo and when the size changes. The user can still
+    // drag and pinch afterwards. If the head is already too big for the size, it stays at the closest fit (zoom 1).
+    var fullMeasure by remember { mutableStateOf<Pair<Bitmap, HeadMeasure?>?>(null) }
+    LaunchedEffect(bmp, spec) {
+        val img = bmp ?: return@LaunchedEffect
+        center()
+        val m = fullMeasure?.takeIf { it.first === img }?.second
+            ?: withContext(Dispatchers.Default) { measureHead(img) }.also { fullMeasure = img to it }
+        if (m == null) return@LaunchedEffect
+        snapshotFlow { frame }.first { it > 0f }
+        val fw = frame; val fh = frameHNow()
+        val base = coverScale(img, fw, fh)
+        val target = (spec.headMin + spec.headMax) / 2f * fh          // head height on screen we want
+        val z = (target / (m.head * img.height) / base).coerceIn(1f, 4f)
+        val sEff = base * z
+        zoom = z
+        off = clampOff(
+            Offset(fw / 2f - m.centerX * img.width * sEff, spec.chin * fh - m.chin * img.height * sEff),
+            sEff, img, fw, fh,
+        )
+    }
 
     // Re-crop and re-check shortly after the user stops moving the photo.
-    LaunchedEffect(b, zoom, off, frame, whiten) {
+    LaunchedEffect(b, zoom, off, frame, whiten, spec) {
         if (b != null && frame > 0) {
             delay(300)
             busy = true
-            val (c, ok) = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, whiten) }
+            val (c, ok) = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, frameH, whiten) }
             segFailed = ok != null; vm.segMsg = ok; result = c
             val m = withContext(Dispatchers.Default) { measureHead(c) }
             head = m
             // Lighting checks look at the crop before any background change.
             val plain = if (!whiten) c else withContext(Dispatchers.Default) {
-                cropSquare(b, off, s, frame).let { if (it.width > 1200) Bitmap.createScaledBitmap(it, 1200, 1200, true) else it }
+                capSize(cropFrame(b, off, s, frame, frameH))
             }
-            checks = headChecks(m, spec) + withContext(Dispatchers.Default) { analyze(c, plain, m?.cheekDiff) }
+            checks = headChecks(m, spec) + poseChecks(m, spec) + photoChecks(spec, m, plain, fromCamera, takenAt) + withContext(Dispatchers.Default) { analyze(c, plain, m?.cheekDiff) }
             busy = false
         }
     }
 
-    BackHandler(enabled = guide != null || step != Step.START) {
+    BackHandler(enabled = guide != null || step != Step.CHOOSE) {
         when {
             guide != null -> guide = null
+            step == Step.START -> step = Step.CHOOSE
             step == Step.SAVE -> step = Step.REVIEW
             step == Step.REVIEW -> step = Step.ADJUST
             else -> step = Step.START
@@ -148,22 +181,27 @@ fun App() {
         GuidelinesScreen(spec, section, onBack = { guide = null })
         return
     }
-    if (b == null && step != Step.START && step != Step.CAMERA) step = Step.START
+    if (b == null && step !in setOf(Step.CHOOSE, Step.START, Step.CAMERA)) step = Step.START
 
     when (step) {
+        Step.CHOOSE -> ChooseScreen(
+            spec, onSelect = { spec = it; prefs.edit().putString("spec", it.name).apply() },
+            onNext = { step = Step.START },
+        )
         Step.START -> StartScreen(
             spec, takePhoto, choosePhoto, onGuide = { guide = spec.guide.first().id },
-            onSpec = { spec = it; prefs.edit().putString("spec", it.name).apply() },
+            onBack = { step = Step.CHOOSE },
         )
-        Step.CAMERA -> CameraScreen(onPhoto = { fromCamera = true; load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP }, spec = spec)
+        Step.CAMERA -> CameraScreen(onPhoto = { fromCamera = true; load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP }, spec = CAPTURE_FRAMING)
         Step.ADJUST -> if (b != null) AdjustScreen(
             spec, b, s, off, head, checks, busy,
             onFrame = { frame = it; if (needsCenter) center() },
             onGesture = { c, pan, z ->
-                val base = frame / min(b.width, b.height)
+                val fh = frameHNow()
+                val base = coverScale(b, frame, fh)
                 val nz = (zoom * z).coerceIn(1f, 4f); val r = nz / zoom
                 val moved = Offset(c.x - (c.x - off.x) * r, c.y - (c.y - off.y) * r) + pan
-                zoom = nz; off = clampOff(moved, base * nz, b, frame)
+                zoom = nz; off = clampOff(moved, base * nz, b, frame, fh)
             },
             onGuide = { guide = it }, onBack = { step = Step.START }, onNext = { step = Step.REVIEW },
             retakeLabel = if (fromCamera) "Retake" else "Choose another",
@@ -171,6 +209,10 @@ fun App() {
         )
         Step.REVIEW -> ReviewScreen(
             spec, result, checks, busy, whiten, segFailed, vm.segMsg, ticked,
+            // Things the app can't check itself for this photo.
+            manual = spec.manualChecks +
+                (if (!fromCamera && takenAt == null) listOf("Taken in the last 6 months") else emptyList()) +
+                (if (!fromCamera) listOf("No filters, editing, or AI") else emptyList()),
             onWhiten = { whiten = it }, onGuide = { guide = it },
             onBack = { step = Step.ADJUST }, onNext = { step = Step.SAVE },
         )
@@ -181,8 +223,7 @@ fun App() {
             onSavedDigital = { after ->
                 val orig = bmp
                 if (orig != null && isDebugBuild(ctx)) {
-                    var before = cropSquare(orig, off, s, frame)
-                    if (before.width > 1200) before = Bitmap.createScaledBitmap(before, 1200, 1200, true)
+                    val before = capSize(cropFrame(orig, off, s, frame, frameH))
                     saveTestCopies(ctx, orig, before, after)
                 }
             },
@@ -234,10 +275,9 @@ fun StatusIcon(status: Status) {
 // ---- 1. Start ----
 
 @Composable
-fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGuide: () -> Unit, onSpec: (PhotoSpec) -> Unit) {
-    var picking by remember { mutableStateOf(false) }
+fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGuide: () -> Unit, onBack: () -> Unit) {
     StepScaffold(
-        "Passport Photo",
+        "Take photo", onBack = onBack,
         bottom = {
             Button(onTake, Modifier.fillMaxWidth()) { Text("Take photo") }
             OutlinedButton(onChoose, Modifier.fillMaxWidth()) { Text("Choose from gallery") }
@@ -246,19 +286,63 @@ fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGui
             }
         },
     ) {
-        // Document picker.
-        Box {
-            AssistChip(onClick = { picking = true }, label = { Text(spec.name) }, trailingIcon = { Text("▾") })
-            DropdownMenu(picking, { picking = false }) {
-                SPECS.forEach { sp ->
-                    DropdownMenuItem(text = { Text(sp.name) }, onClick = { onSpec(sp); picking = false })
-                }
-            }
-        }
+        Text(
+            if (spec in STANDARD_SIZES) "Standard size · ${spec.sizeText}" else "${spec.name} · ${spec.sizeText}",
+            style = MaterialTheme.typography.titleMedium,
+        )
         val tm = rememberTextMeasurer()
         val ink = MaterialTheme.colorScheme.onSurface
         Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
         Text(spec.summary, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+    }
+}
+
+// ---- 1. Choose ----
+
+/** First screen: a document (dropdown, with its own rules) or a plain standard size, then Next. */
+@Composable
+fun ChooseScreen(spec: PhotoSpec, onSelect: (PhotoSpec) -> Unit, onNext: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    StepScaffold(
+        "Passport Photo",
+        bottom = { Button(onNext, Modifier.fillMaxWidth()) { Text("Next") } },
+    ) {
+        Text("What is the photo for?", style = MaterialTheme.typography.titleMedium)
+        // Document dropdown. Shows "Choose a document" while a standard size is selected instead.
+        val doc = spec.takeIf { it in DOCUMENTS }
+        Box {
+            OutlinedCard(onClick = { open = true }, modifier = Modifier.fillMaxWidth(),
+                border = androidx.compose.foundation.BorderStroke(if (doc != null) 2.dp else 1.dp,
+                    if (doc != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(doc?.name ?: "Choose a document", style = MaterialTheme.typography.titleMedium)
+                        if (doc != null) Text(doc.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("▾", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            DropdownMenu(open, { open = false }) {
+                DOCUMENTS.forEach { d ->
+                    DropdownMenuItem(text = { Text(d.name) }, onClick = { onSelect(d); open = false })
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Or a standard size", style = MaterialTheme.typography.titleMedium)
+        STANDARD_SIZES.forEach { sz ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onSelect(sz) }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = spec == sz, onClick = { onSelect(sz) })
+                Column {
+                    Text(sz.sizeText, style = MaterialTheme.typography.bodyLarge)
+                    Text(sz.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }
 
@@ -282,7 +366,7 @@ fun AdjustScreen(
         },
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f)
+            Modifier.fillMaxWidth().aspectRatio(spec.aspect)
                 .onSizeChanged { onFrame(it.width.toFloat()) }
                 .border(2.dp, MaterialTheme.colorScheme.primary).clipToBounds()
                 .pointerInput(b) { detectTransformGestures { c, pan, z, _ -> onGesture(c, pan, z) } }
@@ -318,7 +402,7 @@ fun AdjustScreen(
 @Composable
 fun ReviewScreen(
     spec: PhotoSpec, result: Bitmap?, checks: List<Check>, busy: Boolean, whiten: Boolean, segFailed: Boolean, segMsg: String?,
-    ticked: MutableList<Int>, onWhiten: (Boolean) -> Unit, onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
+    ticked: MutableList<Int>, manual: List<String>, onWhiten: (Boolean) -> Unit, onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
 ) {
     var showPassed by remember { mutableStateOf(false) }
     var showDisclaimer by remember { mutableStateOf(false) }
@@ -327,7 +411,7 @@ fun ReviewScreen(
         bottom = { Button(onNext, Modifier.fillMaxWidth(), enabled = !busy && result != null) { Text("Next") } },
     ) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(Modifier.fillMaxWidth(0.7f).aspectRatio(1f).border(1.dp, MaterialTheme.colorScheme.outline)) {
+            Box(Modifier.fillMaxWidth(0.7f).aspectRatio(spec.aspect).border(1.dp, MaterialTheme.colorScheme.outline)) {
                 if (result != null) Image(remember(result) { result.asImageBitmap() }, "Your passport photo", Modifier.fillMaxSize())
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.BottomCenter))
             }
@@ -370,7 +454,7 @@ fun ReviewScreen(
 
         HorizontalDivider()
         Text("Check these yourself", style = MaterialTheme.typography.titleSmall)
-        spec.manualChecks.forEachIndexed { i, item ->
+        manual.forEachIndexed { i, item ->
             Row(
                 Modifier.fillMaxWidth().clickable { if (i in ticked) ticked.remove(i) else ticked.add(i) },
                 verticalAlignment = Alignment.CenterVertically
@@ -401,7 +485,7 @@ fun SaveScreen(
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(result, fourUp) {
-        sheet = result?.let { r -> withContext(Dispatchers.Default) { renderPrintSheet(r, fourUp) } }
+        sheet = result?.let { r -> withContext(Dispatchers.Default) { renderPrintSheet(r, spec, fourUp) } }
     }
     val canSave = result != null && !busy && !bgFailed
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
@@ -433,21 +517,21 @@ fun SaveScreen(
                     InfoButton("Printing tips") { onGuide(Sections.PRINTING) }
                 }
                 Text("Order it as a regular 4×6 photo, then cut along the marks.", style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (spec.widthMm == spec.heightMm) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Photos per sheet", style = MaterialTheme.typography.bodyMedium)
                     FilterChip(!fourUp, { onFourUp(false) }, { Text("2") })
                     FilterChip(fourUp, { onFourUp(true) }, { Text("4") })
-                }
+                } else Text("${copiesPerSheet(spec)} photos per sheet", style = MaterialTheme.typography.bodyMedium)
                 sheet?.let { sh ->
                     Image(remember(sh) { sh.asImageBitmap() }, "4×6 print sheet",
                         Modifier.fillMaxWidth().aspectRatio(1.5f).border(1.dp, MaterialTheme.colorScheme.outline))
                 }
-                if (fourUp) Text("The shop may trim about 1 mm off the outer edges.", style = MaterialTheme.typography.bodySmall)
+                if (fourUp && spec.widthMm == spec.heightMm) Text("The shop may trim about 1 mm off the outer edges.", style = MaterialTheme.typography.bodySmall)
                 Button(enabled = canSave && sheet != null, onClick = {
                     val sh = sheet ?: return@Button
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
-                            saveJpeg(ctx, sh, "passport-photo-4x6-${if (fourUp) 4 else 2}up-${System.currentTimeMillis()}.jpg")
+                            saveJpeg(ctx, sh, "passport-photo-4x6-${if (spec.widthMm != spec.heightMm) copiesPerSheet(spec) else if (fourUp) 4 else 2}up-${System.currentTimeMillis()}.jpg")
                         }
                         toast(if (ok) "Saved 4×6 print to Pictures/PassportPhoto" else "Couldn’t save the print sheet")
                     }

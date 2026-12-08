@@ -53,7 +53,7 @@ fun rememberSpeaker(): Speaker {
 /** One guidelines section as spoken text: title, each card as "Do" / "Don't", then the notes. */
 fun spokenSection(sec: GuideSection, spec: PhotoSpec): String = buildString {
     append(sec.title).append(". ")
-    if (sec.showDiagram) append("The photo is ${spec.sizeLabel} square. ")
+    if (sec.showDiagram) append(if (spec.heightLabel == null) "The photo is ${spec.sizeLabel} square. " else "The photo is ${spec.sizeLabel} wide and ${spec.heightLabel} tall. ")
     sec.cards.forEach { append(if (it.good) "Do: " else "Don't: ").append(it.title).append(". ") }
     sec.notes.forEach { append(it).append(' ') }
 }.replace("×", " by ").replace("–", " to ")
