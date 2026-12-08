@@ -69,6 +69,10 @@ class BackgroundBatchTest {
                 poseChecks(m, INDIA_PASSPORT_ABROAD).joinToString(" | ") { "${it.status}: ${it.title}" })
             Log.i(TAG, "$name lighting (cheekDiff ${m?.cheekDiff}): " +
                 analyze(crop, crop, m?.cheekDiff).drop(1).joinToString(" | ") { "${it.status}: ${it.title}" })
+            for (ex in (US_PASSPORT.digital + INDIA_PASSPORT_ABROAD.digital).filter { it.maxKb != null }) {
+                val f = encodeDigital(crop, ex)
+                Log.i(TAG, "$name digital ${ex.label}: " + (f?.let { "${it.width}x${it.height} ${it.kb} KB (limit ${ex.maxKb})" } ?: "TOO BIG"))
+            }
             val results = mutableListOf(crop)
             for ((label, engine, refine) in variants) {
                 val t0 = System.currentTimeMillis()

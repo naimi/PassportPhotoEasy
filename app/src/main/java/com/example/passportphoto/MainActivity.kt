@@ -563,8 +563,32 @@ suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, fw: Float, fh: Float, wh
     catch (e: Exception) { c to "Couldn’t replace the background, so the original is kept." }
 }
 
-fun savePhoto(ctx: Context, c: Bitmap): Boolean {
-    return saveJpeg(ctx, capSize(c), "passport-photo-${System.currentTimeMillis()}.jpg")
+/** A digital file ready to save: the JPEG bytes and its pixel size. */
+class DigitalFile(val bytes: ByteArray, val width: Int, val height: Int) { val kb get() = (bytes.size + 999) / 1000 }
+
+/**
+ * Scale the photo so its long side is exactly `ex.longSide` px, then encode it as JPEG at the highest quality
+ * (95 down to 50) that fits under `ex.maxKb`. Aims 5% under the limit, since portals differ on whether a KB is
+ * 1000 or 1024 bytes. Returns null if even the lowest quality is too big.
+ */
+fun encodeDigital(c: Bitmap, ex: DigitalExport): DigitalFile? {
+    val k = ex.longSide.toFloat() / max(c.width, c.height)
+    val w = (c.width * k).roundToInt(); val h = (c.height * k).roundToInt()
+    val b = if (w == c.width && h == c.height) c else Bitmap.createScaledBitmap(c, w, h, true)
+    val limit = ex.maxKb?.let { it * 1000 * 95 / 100 }
+    var q = 95
+    while (true) {
+        val bytes = java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
+        if (limit == null || bytes.size <= limit) return DigitalFile(bytes, w, h)
+        if (q <= 50) return null
+        q -= 5
+    }
+}
+
+fun savePhoto(ctx: Context, c: Bitmap, ex: DigitalExport): DigitalFile? {
+    val f = encodeDigital(c, ex) ?: return null
+    val tag = ex.label.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+    return f.takeIf { saveBytes(ctx, it.bytes, "passport-photo-$tag-${System.currentTimeMillis()}.jpg") }
 }
 
 // Date the photo was taken, from its EXIF data (gallery photos), or null if it has none.
@@ -632,14 +656,18 @@ fun saveTestCopies(ctx: Context, original: Bitmap, before: Bitmap, after: Bitmap
     } catch (e: Exception) { /* test copies are best-effort */ }
 }
 
-fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Boolean {
+fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Boolean =
+    saveBytes(ctx, java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray(), name)
+
+/** Write ready-made JPEG bytes to Pictures/PassportPhoto. */
+fun saveBytes(ctx: Context, bytes: ByteArray, name: String): Boolean {
     val v = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
         put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PassportPhoto")
     }
     val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return false
-    val ok = try { ctx.contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) } ?: false } catch (e: Exception) { false }
+    val ok = try { ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes); true } ?: false } catch (e: Exception) { false }
     if (!ok) ctx.contentResolver.delete(uri, null, null)
     return ok
 }

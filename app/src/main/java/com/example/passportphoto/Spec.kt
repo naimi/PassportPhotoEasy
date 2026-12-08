@@ -19,6 +19,12 @@ data class Look(
     val whiteShirt: Boolean = false,    // blends into a white background
 )
 
+/**
+ * One digital file the Save screen offers. The photo is scaled so its long side is `longSide` px, then saved as a
+ * JPEG at the highest quality that stays under `maxKb` (null = no limit).
+ */
+data class DigitalExport(val label: String, val note: String, val longSide: Int, val maxKb: Int? = null)
+
 data class GuideCard(val good: Boolean, val title: String, val look: Look = Look())
 
 /** One section of the guidelines screen. `id` is what other screens link to. */
@@ -36,7 +42,7 @@ data class PhotoSpec(
     val name: String,
     val smileAllowed: Boolean,      // false: the camera asks for a neutral expression
     val whiteBgNote: String,        // shown behind the ⓘ next to the white-background switch
-    val digitalNote: String,        // subtitle of the "Digital photo" card on the Save screen
+    val digital: List<DigitalExport>, // files offered under "Digital photo" on the Save screen
     val sizeLabel: String,          // printed on the diagram's width dimension line
     val heightLabel: String? = null, // printed on the height line; null = same as sizeLabel (square)
     val widthMm: Float = 50.8f, val heightMm: Float = 50.8f,
@@ -44,6 +50,8 @@ data class PhotoSpec(
     val headStrict: Boolean = true, // false: head size outside the range is a warning, not a failure (typical, not official)
     val sizeText: String = "2 × 2 in (51 × 51 mm)",   // shown on the document picker
     val forWhat: String = "",       // one line on the document picker: who it's for
+    val country: String = "",       // group header on the document picker; "" for standard sizes
+    val shortName: String = "",     // card title under the country header; "" = name
     val summary: String,            // one line under the start-screen diagram
     val headMin: Float, val headMax: Float,   // chin to top of hair
     val eyeMin: Float, val eyeMax: Float,     // eyes, measured from the bottom
@@ -68,12 +76,17 @@ data class PhotoSpec(
 // Sources: travel.state.gov passport photo requirements and online renewal photo page (checked Dec 2026).
 // Head 1–1⅜ in of 2 in = 50–69%; eyes 1⅛–1⅜ in from the bottom = 56–69%.
 val US_PASSPORT = PhotoSpec(
-    name = "US passport",
-    forWhat = "New passports and renewals, by mail or online",
+    name = "US passport, visa & green card",
+    country = "United States", shortName = "Passport, visa & green card",
+    forWhat = "One photo for all three, printed or uploaded online",
     smileAllowed = true,
     whiteBgNote = "The State Department rejects photos changed with software, filters, or AI, and hasn’t clearly said " +
         "whether background replacement is allowed. A real white wall is the safest choice.",
-    digitalNote = "For online renewal. Square JPEG, up to 1200 px.",
+    // DS-160: square JPEG, 600–1200 px, 240 KB maximum. 600 px fits the size limit with room to spare.
+    digital = listOf(
+        DigitalExport("Visa (DS-160)", "Square JPEG, 600 × 600 px, under 240 KB.", 600, 240),
+        DigitalExport("Online passport renewal", "Square JPEG, 1200 × 1200 px.", 1200),
+    ),
     sizeLabel = "2 in",
     summary = "2 × 2 in · plain white background · no glasses",
     headMin = 0.50f, headMax = 0.69f,
@@ -156,12 +169,17 @@ val US_PASSPORT = PhotoSpec(
 //   photo, or one inch"). We reuse the US 50–69% / 56–69% ranges, which put a ~1 inch face in the frame.
 // Applications made inside India (Passport Seva) may use a different, non-square size; not supported yet.
 val INDIA_PASSPORT_ABROAD = PhotoSpec(
-    name = "Indian passport (abroad)",
-    forWhat = "Applying through an Indian embassy, consulate or VFS outside India",
+    name = "India – Passport & OCI card",
+    country = "India", shortName = "Passport & OCI card",
+    forWhat = "Passport applied for from abroad, or OCI (Overseas Citizenship of India)",
     smileAllowed = false,
     whiteBgNote = "Altered photos can be rejected, and Indian missions haven’t said whether background replacement is " +
         "allowed. A real white wall is the safest choice.",
-    digitalNote = "For the online application at embassy.passportindia.gov.in. Check the portal’s upload limits.",
+    // OCI portal: square JPEG, 200×200 to 900×900 px, 200 KB maximum.
+    digital = listOf(
+        DigitalExport("OCI card", "Square JPEG, 600 × 600 px, under 200 KB.", 600, 200),
+        DigitalExport("Passport online application", "Square JPEG, 1200 × 1200 px. Check the portal’s upload limits.", 1200),
+    ),
     sizeLabel = "2 in",
     summary = "2 × 2 in · white background · coloured top · no glasses",
     headMin = 0.50f, headMax = 0.69f,
@@ -237,11 +255,11 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
 // A plain standard size, for forms that only state "2 × 2 in": general photo rules, no country-specific ones.
 // Geometry reuses the common 2 × 2 in head (50–69%) and eye (56–69%) ranges; the guide tells people to check their form.
 val STANDARD_2X2 = US_PASSPORT.copy(
-    name = "2 × 2 in",
-    forWhat = "Any form that asks for a 2 × 2 inch photo",
+    name = "2 × 2 in", country = "", shortName = "",
+    forWhat = "Any form that asks for 2 × 2 in",
     summary = "2 × 2 in · plain white background",
     whiteBgNote = "Many offices reject photos changed with software, filters, or AI. A real white wall is the safest choice.",
-    digitalNote = "Square JPEG, up to 1200 px. Check your form for any file size limits.",
+    digital = listOf(DigitalExport("Digital photo", "Square JPEG, 1200 × 1200 px. Check your form for any file size limits.", 1200)),
     manualChecks = listOf("No glasses, hat, or headphones", "Neutral expression or a natural smile, mouth closed"),
     guide = US_PASSPORT.guide.map { sec ->
         when (sec.id) {
@@ -270,9 +288,9 @@ private fun standardSizeGuide(size: String, head: String) = STANDARD_2X2.guide.m
 // warnings only (headStrict = false) and eye height isn't checked. Eye ranges are only used to draw the example.
 val STANDARD_35X45 = STANDARD_2X2.copy(
     name = "35 × 45 mm", sizeText = "35 × 45 mm (1.38 × 1.77 in)",
-    forWhat = "Common in the UK, Europe, India and many visa forms",
+    forWhat = "UK, Europe and many visa forms",
     summary = "35 × 45 mm · plain light background",
-    digitalNote = "JPEG, up to 1200 px tall. Check your form for any file size limits.",
+    digital = listOf(DigitalExport("Digital photo", "JPEG, 1200 px tall. Check your form for any file size limits.", 1200)),
     sizeLabel = "35 mm", heightLabel = "45 mm", widthMm = 35f, heightMm = 45f,
     // Head 29–36 mm of 45 mm: covers the UK (29–34 mm) and Schengen visa centres (32–36 mm). Oval aims ~72%.
     headMin = 0.64f, headMax = 0.80f, chin = 0.84f,
@@ -282,9 +300,9 @@ val STANDARD_35X45 = STANDARD_2X2.copy(
 )
 val STANDARD_50X70 = STANDARD_2X2.copy(
     name = "50 × 70 mm", sizeText = "50 × 70 mm (1.97 × 2.76 in)",
-    forWhat = "Used for example by Canadian passports",
+    forWhat = "For example Canada",
     summary = "50 × 70 mm · plain light background",
-    digitalNote = "JPEG, up to 1200 px tall. Check your form for any file size limits.",
+    digital = listOf(DigitalExport("Digital photo", "JPEG, 1200 px tall. Check your form for any file size limits.", 1200)),
     sizeLabel = "50 mm", heightLabel = "70 mm", widthMm = 50f, heightMm = 70f,
     headMin = 0.44f, headMax = 0.51f, chin = 0.68f,     // head 31–36 mm of 70 mm
     eyeMin = 0.55f, eyeMax = 0.61f, eyeCheck = false, headStrict = false,

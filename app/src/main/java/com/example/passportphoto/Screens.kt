@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +41,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -66,7 +69,11 @@ fun App() {
     val ctx = LocalContext.current
     // Chosen document, remembered between launches.
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
-    var spec by remember { mutableStateOf(SPECS.firstOrNull { it.name == prefs.getString("spec", null) } ?: SPECS.first()) }
+    var spec by remember {
+        // Earlier versions stored these older names.
+        val saved = when (val n = prefs.getString("spec", null)) { "US passport" -> US_PASSPORT.name; "Indian passport (abroad)" -> INDIA_PASSPORT_ABROAD.name; else -> n }
+        mutableStateOf(SPECS.firstOrNull { it.name == saved } ?: SPECS.first())
+    }
     // Photo, crop, analysis and step all live in PhotoState, so they survive the activity being rebuilt.
     val vm: PhotoState = viewModel()
     var step by vm::step
@@ -299,48 +306,63 @@ fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGui
 
 // ---- 1. Choose ----
 
-/** First screen: a document (dropdown, with its own rules) or a plain standard size, then Next. */
+/**
+ * First screen: documents with their own rules, as cards grouped by country, then plain standard sizes.
+ * Everything is one radio group, so TalkBack reads e.g. "India, Passport & OCI card, selected".
+ */
 @Composable
 fun ChooseScreen(spec: PhotoSpec, onSelect: (PhotoSpec) -> Unit, onNext: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
     StepScaffold(
         "Passport Photo",
         bottom = { Button(onNext, Modifier.fillMaxWidth()) { Text("Next") } },
     ) {
-        Text("What is the photo for?", style = MaterialTheme.typography.titleMedium)
-        // Document dropdown. Shows "Choose a document" while a standard size is selected instead.
-        val doc = spec.takeIf { it in DOCUMENTS }
-        Box {
-            OutlinedCard(onClick = { open = true }, modifier = Modifier.fillMaxWidth(),
-                border = androidx.compose.foundation.BorderStroke(if (doc != null) 2.dp else 1.dp,
-                    if (doc != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(doc?.name ?: "Choose a document", style = MaterialTheme.typography.titleMedium)
-                        if (doc != null) Text(doc.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text("▾", style = MaterialTheme.typography.titleMedium)
-                }
+        Text("What is the photo for?", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            DOCUMENTS.groupBy { it.country }.forEach { (country, docs) ->
+                GroupHeader(country)
+                docs.forEach { d -> DocumentCard(d, d == spec, country) { onSelect(d) } }
             }
-            DropdownMenu(open, { open = false }) {
-                DOCUMENTS.forEach { d ->
-                    DropdownMenuItem(text = { Text(d.name) }, onClick = { onSelect(d); open = false })
+            GroupHeader("Other sizes")
+            STANDARD_SIZES.forEach { sz ->
+                val selected = spec == sz
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(selected, role = Role.RadioButton) { onSelect(sz) }
+                        .semantics(mergeDescendants = true) {},
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 12.dp))
+                    Text(sz.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(112.dp))
+                    Text(sz.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(8.dp))
-        Text("Or a standard size", style = MaterialTheme.typography.titleMedium)
-        STANDARD_SIZES.forEach { sz ->
-            Row(
-                Modifier.fillMaxWidth().clickable { onSelect(sz) }.padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = spec == sz, onClick = { onSelect(sz) })
-                Column {
-                    Text(sz.sizeText, style = MaterialTheme.typography.bodyLarge)
-                    Text(sz.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+@Composable
+private fun GroupHeader(text: String) = Text(
+    text.uppercase(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+    modifier = Modifier.padding(top = 8.dp).semantics { heading(); contentDescription = text },
+)
+
+/** One document as a tappable card: radio, short name, what it covers, and the size. */
+@Composable
+private fun DocumentCard(d: PhotoSpec, selected: Boolean, country: String, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth()
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = "$country, ${d.shortName.ifEmpty { d.name }}. ${d.forWhat}. ${d.sizeText}" },
+        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) cs.primary else cs.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = if (selected) cs.primaryContainer.copy(alpha = 0.35f) else cs.surface),
+    ) {
+        Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.Top) {
+            RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 12.dp))
+            Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(d.shortName.ifEmpty { d.name }, style = MaterialTheme.typography.titleMedium)
+                Text(d.forWhat, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                Text(d.sizeText, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
         }
     }
@@ -499,14 +521,23 @@ fun SaveScreen(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Digital photo", style = MaterialTheme.typography.titleMedium)
-                Text(spec.digitalNote, style = MaterialTheme.typography.bodySmall)
-                Button(enabled = canSave, onClick = {
-                    val r = result ?: return@Button
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) { savePhoto(ctx, r).also { if (it) onSavedDigital(r) } }
-                        toast(if (ok) "Saved to Pictures/PassportPhoto" else "Couldn’t save the photo")
+                Text("For uploading to an online form.", style = MaterialTheme.typography.bodySmall)
+                spec.digital.forEach { ex ->
+                    HorizontalDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            if (spec.digital.size > 1) Text(ex.label, style = MaterialTheme.typography.bodyLarge)
+                            Text(ex.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Button(enabled = canSave, onClick = {
+                            val r = result ?: return@Button
+                            scope.launch {
+                                val f = withContext(Dispatchers.IO) { savePhoto(ctx, r, ex)?.also { onSavedDigital(r) } }
+                                toast(if (f != null) "Saved ${f.width} × ${f.height} px, ${f.kb} KB, to Pictures/PassportPhoto" else "Couldn’t save the photo")
+                            }
+                        }, modifier = Modifier.semantics { contentDescription = "Save for ${ex.label}" }) { Text("Save") }
                     }
-                }) { Text("Save photo") }
+                }
             }
         }
 
