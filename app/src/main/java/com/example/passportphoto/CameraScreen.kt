@@ -1,5 +1,6 @@
 package com.example.passportphoto
 
+import android.media.ExifInterface
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -8,7 +9,19 @@ import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,7 +43,10 @@ import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import java.util.concurrent.Executors
@@ -57,7 +73,7 @@ fun judge(faces: List<Face>, crop: android.graphics.Rect, spec: PhotoSpec): Pair
         abs(f.headEulerAngleZ) > 7 || abs(f.headEulerAngleY) > 10 || abs(f.headEulerAngleX) > 10 ->
             false to "Hold your head straight"
         // Only framing is checked live; eyes, expression and lighting are checked on the photo in Review.
-        else -> true to "Looks good. Hold still and tap Capture"
+        else -> true to "Looks good. Hold still and tap the round button"
     }
 }
 
@@ -67,6 +83,21 @@ fun uprightRect(r: android.graphics.Rect, bufW: Int, bufH: Int, rot: Int): andro
     180 -> android.graphics.Rect(bufW - r.right, bufH - r.bottom, bufW - r.left, bufH - r.top)
     270 -> android.graphics.Rect(r.top, bufW - r.right, r.bottom, bufW - r.left)
     else -> android.graphics.Rect(r)
+}
+
+/** Make sure the JPEG's rotation tag matches what CameraX reports; only rewrites the file if it doesn't. */
+private fun setRotation(file: File, degrees: Int) {
+    val want = when (degrees) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
+    }
+    val exif = ExifInterface(file.path)
+    val has = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    if (has == want || (has == ExifInterface.ORIENTATION_UNDEFINED && want == ExifInterface.ORIENTATION_NORMAL)) return
+    exif.setAttribute(ExifInterface.TAG_ORIENTATION, want.toString())
+    exif.saveAttributes()
 }
 
 @Composable
@@ -106,6 +137,7 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
         }
     }
     val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build() }
+    val scope = rememberCoroutineScope()
     val exec = remember { Executors.newSingleThreadExecutor() }
     val detector = remember {
         FaceDetection.getClient(
@@ -113,28 +145,45 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
                 .build()
         )
     }
-    val view = remember { PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    val view = remember {
+        PreviewView(ctx).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE   // TextureView: the default SurfaceView can't be flipped
+        }
+    }
 
     fun shoot() {
         if (shooting) return
         shooting = true
         val file = File(File(ctx.cacheDir, "images").apply { mkdirs() }, "shot.jpg")
-        capture.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), ContextCompat.getMainExecutor(ctx),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(r: ImageCapture.OutputFileResults) = onPhoto(Uri.fromFile(file))
-                override fun onError(e: ImageCaptureException) {
-                    shooting = false
-                    Toast.makeText(ctx, "Couldn’t take the photo. Try again.", Toast.LENGTH_LONG).show()
+        fun failed() {
+            shooting = false
+            Toast.makeText(ctx, "Couldn’t take the photo. Try again.", Toast.LENGTH_LONG).show()
+        }
+        // Taken in memory, because saving straight to a file crops it to the preview. The whole photo is kept so Adjust has
+        // spare room above and below the head.
+        capture.takePicture(ContextCompat.getMainExecutor(ctx), object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureSuccess(image: ImageProxy) {
+                val rot = image.imageInfo.rotationDegrees
+                val bytes = image.use { val buf = it.planes[0].buffer; buf.rewind(); ByteArray(buf.remaining()).also(buf::get) }
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        try { file.writeBytes(bytes); setRotation(file, rot); true } catch (e: java.io.IOException) { false }
+                    }
+                    if (ok) onPhoto(Uri.fromFile(file)) else failed()
                 }
-            })
+            }
+            override fun onError(e: ImageCaptureException) = failed()
+        })
     }
     LaunchedEffect(steady, auto) {
         count = null
         if (!auto || !steady || shooting) return@LaunchedEffect
-        delay(800)                                   // pose must hold briefly before the countdown starts
+        // About 2.7 s from a good pose to the photo: a short hold, "Hold still", then a quick 3-2-1.
+        delay(400)                                   // pose must hold briefly before the countdown starts
         if (voice) speaker.say("Hold still")
-        delay(700)
-        for (i in 3 downTo 1) { count = i; if (voice) speaker.say("$i"); delay(1000) }
+        delay(600)
+        for (i in 3 downTo 1) { count = i; if (voice) speaker.say("$i"); delay(560) }
         count = null
         shoot()
     }
@@ -158,8 +207,8 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
                     .addOnSuccessListener { faces -> judge(faces, crop, spec).let { good = it.first; tip = it.second } }
                     .addOnCompleteListener { proxy.close() }
             }
-            // One viewport in the photo's shape for preview, photo and analysis, so the saved photo is cropped to exactly what was
-            // visible in the frame. Without it, the preview (often a 16:9 stream) shows a tighter area than the 4:3 photo.
+            // One viewport in the photo's shape for preview and analysis, so the face is judged on exactly what's visible in the
+            // frame. The photo itself is kept whole (see shoot); Adjust then frames the head automatically.
             val viewPort = ViewPort.Builder(android.util.Rational((spec.widthMm * 10).toInt(), (spec.heightMm * 10).toInt()), view.display?.rotation ?: android.view.Surface.ROTATION_0)
                 .setScaleType(ViewPort.FILL_CENTER).build()
             val group = UseCaseGroup.Builder().setViewPort(viewPort)
@@ -170,45 +219,77 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
         onDispose { future.addListener({ future.get().unbindAll() }, main) }
     }
 
-    Column(Modifier.safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Take photo", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            FilterChip(
-                selected = voice,
-                onClick = { voice = !voice; prefs.edit().putBoolean("voice", voice).apply(); if (!voice) speaker.say("Voice guidance off") },
-                label = { Text(if (voice) "Voice on" else "Voice off") },
-                modifier = Modifier.semantics { contentDescription = if (voice) "Voice guidance on. Tap to turn off." else "Voice guidance off. Tap to turn on." },
-            )
-            FilterChip(
-                selected = auto,
-                onClick = { auto = !auto; prefs.edit().putBoolean("auto", auto).apply() },
-                label = { Text("Auto") },
-                modifier = Modifier.padding(start = 6.dp).semantics {
-                    contentDescription = if (auto) "Auto capture on. Tap to turn off." else "Auto capture off. Tap to turn on."
-                },
-            )
-            TextButton(onClick = onTips) { Text("Tips") }
-        }
-        Box(Modifier.fillMaxWidth().aspectRatio(spec.aspect).border(2.dp, MaterialTheme.colorScheme.primary).clipToBounds()) {
-            AndroidView({ view }, Modifier.fillMaxSize())
-            Canvas(Modifier.fillMaxSize()) { drawFramingGuide(spec, good) }
-            count?.let { n ->
-                Text(
-                    "$n", Modifier.align(Alignment.Center), color = Color.White,
-                    style = MaterialTheme.typography.displayLarge.copy(
-                        fontSize = 120.sp, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 16f)
-                    ),
-                )
+    // The camera screen is always dark, so the status bar icons must be light while it's open.
+    DisposableEffect(Unit) {
+        val bars = WindowCompat.getInsetsController(owner.window, owner.window.decorView)
+        val status = bars.isAppearanceLightStatusBars; val nav = bars.isAppearanceLightNavigationBars
+        bars.isAppearanceLightStatusBars = false; bars.isAppearanceLightNavigationBars = false
+        onDispose { bars.isAppearanceLightStatusBars = status; bars.isAppearanceLightNavigationBars = nav }
+    }
+
+    MaterialTheme(colorScheme = DarkColors) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClose) { Icon(Icons.Filled.Close, "Close camera") }
+                    Spacer(Modifier.weight(1f))
+                    IconButton({ voice = !voice; prefs.edit().putBoolean("voice", voice).apply(); if (!voice) speaker.say("Voice guidance off") }) {
+                        Icon(
+                            painterResource(if (voice) R.drawable.ic_volume_on else R.drawable.ic_volume_off),
+                            if (voice) "Voice guidance on. Tap to turn off." else "Voice guidance off. Tap to turn on.",
+                            tint = if (voice) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onTips) { Icon(Icons.Outlined.Info, "Photo tips") }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(spec.aspect).clipToBounds()) {
+                        // PreviewView mirrors the front camera. Flip it back so the preview matches the saved photo.
+                        AndroidView({ view }, Modifier.fillMaxSize(), update = { it.scaleX = if (front) -1f else 1f })
+                        Canvas(Modifier.fillMaxSize()) { drawFramingGuide(spec, good) }
+                        count?.let { n ->
+                            Text(
+                                "$n", Modifier.align(Alignment.Center), color = Color.White,
+                                style = MaterialTheme.typography.displayLarge.copy(
+                                    fontSize = 120.sp, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 16f)
+                                ),
+                            )
+                        }
+                        // Live hint, over the shoulders so it never covers the face.
+                        Text(
+                            when { count != null -> "Hold still…"; auto && steady -> "Looks good. Hold still…"; else -> tip },
+                            Modifier.align(Alignment.BottomCenter).padding(12.dp)
+                                .background(if (good) Color(0xE61F6B40) else Color(0xCC111A23), CircleShape)
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        FilterChip(
+                            selected = auto,
+                            onClick = { auto = !auto; prefs.edit().putBoolean("auto", auto).apply() },
+                            label = { Text(if (auto) "Auto on" else "Auto off") },
+                            modifier = Modifier.semantics {
+                                contentDescription = if (auto) "Auto capture on. Tap to turn off." else "Auto capture off. Tap to turn on."
+                            },
+                        )
+                    }
+                    // Shutter: a white disc inside a ring.
+                    Box(
+                        Modifier.size(80.dp).alpha(if (shooting) 0.4f else 1f).border(4.dp, Color.White, CircleShape).padding(9.dp)
+                            .clip(CircleShape).background(Color.White)
+                            .clickable(enabled = !shooting, role = Role.Button) { shoot() }
+                            .semantics { contentDescription = "Take photo" },
+                    )
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        FilledTonalIconButton({ front = !front }, Modifier.size(52.dp)) {
+                            Icon(painterResource(R.drawable.ic_flip_camera), if (front) "Switch to back camera" else "Switch to front camera")
+                        }
+                    }
+                }
             }
-        }
-        Text(
-            when { count != null -> "Hold still…"; auto && steady -> "Looks good. Hold still…"; else -> tip },
-            style = MaterialTheme.typography.titleMedium, color = if (good) Color(0xFF2E9E5B) else MaterialTheme.colorScheme.onSurface)
-        Text("Fit your head in the oval.", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { shoot() }, enabled = !shooting) { Text("Capture") }
-            OutlinedButton(onClick = { front = !front }) { Text("Flip camera") }
-            OutlinedButton(onClick = onClose) { Text("Cancel") }
         }
     }
 }

@@ -126,6 +126,22 @@ fun refineHairTop(img: Bitmap, maskTop: Float, bb: android.graphics.Rect): Float
     val std = kotlin.math.sqrt(max(0f, sq / n - (sr * sr + sg * sg + sb * sb)))
     if (std > 25f) return maskTop  // busy wall: colour can't separate hair reliably
 
+    // Cutout reaches the top edge: either it spilled onto the wall, or the head really is cut off and the sample above is
+    // hair, not wall. The top corners show the wall, so if the sample matches neither corner, it's hair: keep the top as is.
+    if (maskTop < 0.03f) {
+        val cw = max(2, (w * 0.06f).roundToInt()).coerceAtMost(w)
+        fun matchesWall(from: Int): Boolean {
+            var k = 0; var r = 0f; var g = 0f; var b = 0f
+            for (y in start..sampleEnd) for (x in from until from + cw) {
+                val p = at(x, y); k++
+                r += android.graphics.Color.red(p); g += android.graphics.Color.green(p); b += android.graphics.Color.blue(p)
+            }
+            val dr = r / k - sr; val dg = g / k - sg; val db = b / k - sb
+            return dr * dr + dg * dg + db * db <= 45f * 45f
+        }
+        if (!matchesWall(0) && !matchesWall(w - cw)) return maskTop
+    }
+
     val need = max(3, (bw * 0.08f).roundToInt())
     fun hairRow(y: Int): Boolean {
         var c = 0
@@ -141,27 +157,42 @@ fun refineHairTop(img: Bitmap, maskTop: Float, bb: android.graphics.Rect): Float
     return maskTop
 }
 
-fun headChecks(m: HeadMeasure?, spec: PhotoSpec): List<Check> {
+/**
+ * Head size and eye height. `zoomedOut`: the photo can't be zoomed out further without leaving blank edges; `atTop`: its top
+ * edge is already in view, so it can't be dragged down. Then the only fix for a head that's too big is another photo.
+ */
+fun headChecks(m: HeadMeasure?, spec: PhotoSpec, zoomedOut: Boolean = false, atTop: Boolean = false): List<Check> {
+    val farther = "Your head is too close to fit. Retake from a step farther away."
+    val shrink = if (zoomedOut) farther else "Pinch to zoom out."
     val size = Sections.SIZE
     if (m == null) return listOf(
-        Check(Status.CHECK, "Couldn’t measure head size", "No face found. Face the camera, then fit your head in the oval.", size)
+        Check(Status.CHECK, "No face found. Retake the photo.", "Face the camera, then fit your head in the oval.", size)
     )
     val out = mutableListOf<Check>()
     val pct = (m.head * 100).roundToInt()
     val lo = (spec.headMin * 100).roundToInt(); val hi = (spec.headMax * 100).roundToInt()
     out += when {
-        m.top <= 0.005f -> Check(Status.FIX, "Top of head is cut off", "Pinch to zoom out or drag the photo down.", size)
+        // Dragging down to show the hair only helps if the eyes can drop a little and still be high enough.
+        m.top <= 0.005f -> Check(Status.FIX, "Top of head is cut off",
+            if (!zoomedOut) "Pinch to zoom out or drag the photo down."
+            else if (!atTop && (!spec.eyeCheck || m.eyesFromBottom > spec.eyeMin + 0.03f)) "Drag the photo down." else farther, size)
         pct < lo && !spec.headStrict -> Check(Status.CHECK, "Head may be too small ($pct%)", "Typically ${spec.headLabel}; check your form. Pinch to zoom in.", size)
-        pct > hi && !spec.headStrict -> Check(Status.CHECK, "Head may be too large ($pct%)", "Typically ${spec.headLabel}; check your form. Pinch to zoom out.", size)
+        pct > hi && !spec.headStrict -> Check(Status.CHECK, "Head may be too large ($pct%)", "Typically ${spec.headLabel}; check your form. $shrink", size)
         pct < lo -> Check(Status.FIX, "Head too small ($pct%)", "Needs ${spec.headLabel}. Pinch to zoom in.", size)
-        pct > hi -> Check(Status.FIX, "Head too large ($pct%)", "Needs ${spec.headLabel}. Pinch to zoom out.", size)
+        pct > hi -> Check(Status.FIX, "Head too large ($pct%)", "Needs ${spec.headLabel}. $shrink", size)
         pct <= lo + 2 || pct >= hi - 2 -> Check(Status.CHECK, "Head size $pct%: close to the limit", "Needs ${spec.headLabel}. Aim for the middle of the oval.", size)
         else -> Check(Status.PASS, "Head size $pct%", "Needs ${spec.headLabel}, chin to top of hair.", size)
     }
     if (!spec.eyeCheck) return out
     val eye = (m.eyesFromBottom * 100).roundToInt()
     out += when {
-        m.eyesFromBottom < spec.eyeMin -> Check(Status.FIX, "Eyes too low ($eye% from bottom)", "Needs ${spec.eyeLabel}. Drag the photo up.", size)
+        // Raising the eyes by dragging up needs that much space above the hair; otherwise the head has to get smaller.
+        m.eyesFromBottom < spec.eyeMin -> Check(Status.FIX, "Eyes too low ($eye% from bottom)",
+            "Needs ${spec.eyeLabel}. " + when {
+                spec.eyeMin - m.eyesFromBottom <= m.top -> "Drag the photo up."
+                zoomedOut -> farther
+                else -> "Pinch to zoom out, then drag the photo up."
+            }, size)
         m.eyesFromBottom > spec.eyeMax -> Check(Status.FIX, "Eyes too high ($eye% from bottom)", "Needs ${spec.eyeLabel}. Drag the photo down.", size)
         else -> Check(Status.PASS, "Eye height $eye% from bottom", "Needs ${spec.eyeLabel}.", size)
     }
@@ -268,15 +299,15 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
     val eyeY = 1f - (ref.eyeMin + ref.eyeMax) / 2f          // middle of the allowed eye range
     val faceTop = hairTop + 0.065f
 
-    // Face outline: rounded forehead, cheeks, tapering jaw, soft chin.
+    // Face outline in human proportions: wide forehead and cheekbones, a jaw that turns at the angle, a broad rounded chin.
     val face = Path().apply {
         m(0.5f, faceTop)
-        c(0.60f, faceTop, 0.668f, 0.24f, 0.668f, 0.36f)
-        c(0.668f, 0.48f, 0.65f, 0.56f, 0.60f, 0.63f)
-        c(0.565f, chin - 0.02f, 0.535f, chin, 0.5f, chin)
-        c(0.465f, chin, 0.435f, chin - 0.02f, 0.40f, 0.63f)
-        c(0.35f, 0.56f, 0.332f, 0.48f, 0.332f, 0.36f)
-        c(0.332f, 0.24f, 0.40f, faceTop, 0.5f, faceTop)
+        c(0.605f, faceTop, 0.668f, 0.235f, 0.67f, 0.35f)
+        c(0.672f, 0.46f, 0.662f, 0.55f, 0.63f, 0.61f)
+        c(0.60f, 0.665f, 0.56f, chin, 0.5f, chin)
+        c(0.44f, chin, 0.40f, 0.665f, 0.37f, 0.61f)
+        c(0.338f, 0.55f, 0.328f, 0.46f, 0.33f, 0.35f)
+        c(0.332f, 0.235f, 0.395f, faceTop, 0.5f, faceTop)
         close()
     }
 
@@ -296,110 +327,181 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
 
         // Shoulders with a crew-neck collar.
         val shirt = Path().apply {
-            m(0.06f, 1.02f); l(0.06f, 0.93f)
+            m(0.06f, 1.6f); l(0.06f, 0.93f)
             c(0.09f, 0.84f, 0.24f, 0.80f, 0.40f, 0.785f)
             l(0.60f, 0.785f)
             c(0.76f, 0.80f, 0.91f, 0.84f, 0.94f, 0.93f)
-            l(0.94f, 1.02f); close()
+            l(0.94f, 1.6f); close()
         }
         drawPath(shirt, Brush.verticalGradient(listOf(shirtLight, shirtDark), h * 0.78f, h))
         if (look.whiteShirt) drawPath(shirt, Color(0xFFCFCFCF), style = Stroke(w * 0.006f))
         // Neck, with a shadow under the jaw.
         val neck = Path().apply {
-            m(0.44f, 0.60f); l(0.56f, 0.60f)
-            c(0.56f, 0.70f, 0.575f, 0.77f, 0.59f, 0.80f)
-            q(0.5f, 0.84f, 0.41f, 0.80f)
-            c(0.425f, 0.77f, 0.44f, 0.70f, 0.44f, 0.60f); close()
+            m(0.43f, 0.60f); l(0.57f, 0.60f)
+            c(0.57f, 0.70f, 0.585f, 0.765f, 0.61f, 0.80f)
+            q(0.5f, 0.845f, 0.39f, 0.80f)
+            c(0.415f, 0.765f, 0.43f, 0.70f, 0.43f, 0.60f); close()
         }
         drawPath(neck, skinShade)
-        drawPath(neck, Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent), h * (chin - 0.01f), h * (chin + 0.07f)))
-        // Collar band.
-        drawPath(Path().apply { m(0.405f, 0.795f); q(0.5f, 0.85f, 0.595f, 0.795f) }, shirtDark, style = Stroke(w * 0.014f, cap = StrokeCap.Round))
+        clipPath(neck) {
+            // Rounded neck: darker at the sides, shadow under the jaw.
+            drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.18f), 0.35f to Color.Transparent, 0.65f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.18f), startX = w * 0.42f, endX = w * 0.58f))
+            drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent), h * (chin - 0.01f), h * (chin + 0.06f)))
+        }
+        // Shirt shading: rounder at the shoulders, folds below the collar.
+        clipPath(shirt) {
+            drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.22f), 0.25f to Color.Transparent, 0.75f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.22f), startX = w * 0.06f, endX = w * 0.94f))
+            val fold = Stroke(w * 0.005f, cap = StrokeCap.Round)
+            drawPath(Path().apply { m(0.36f, 0.86f); q(0.38f, 0.92f, 0.35f, 1f) }, shirtDark.copy(alpha = 0.6f), style = fold)
+            drawPath(Path().apply { m(0.64f, 0.86f); q(0.62f, 0.92f, 0.65f, 1f) }, shirtDark.copy(alpha = 0.6f), style = fold)
+            drawPath(Path().apply { m(0.30f, 0.80f); q(0.25f, 0.84f, 0.22f, 0.92f) }, shirtLight.copy(alpha = 0.5f), style = fold)
+            drawPath(Path().apply { m(0.70f, 0.80f); q(0.75f, 0.84f, 0.78f, 0.92f) }, shirtLight.copy(alpha = 0.5f), style = fold)
+        }
+        // Collar band, with a soft shadow where it meets the neck.
+        drawPath(Path().apply { m(0.39f, 0.80f); q(0.5f, 0.86f, 0.61f, 0.80f) }, Color.Black.copy(alpha = 0.12f), style = Stroke(w * 0.022f, cap = StrokeCap.Round))
+        drawPath(Path().apply { m(0.39f, 0.795f); q(0.5f, 0.855f, 0.61f, 0.795f) }, shirtDark, style = Stroke(w * 0.014f, cap = StrokeCap.Round))
 
         rotate(look.tilt, o(0.5f, chin)) {
             // Hair behind the head.
             val back = Path().apply {
-                m(0.338f, 0.40f)
-                c(0.30f, 0.36f, 0.29f, 0.26f, 0.32f, 0.20f)
-                c(0.35f, 0.14f, 0.42f, hairTop, 0.5f, hairTop)
-                c(0.58f, hairTop, 0.65f, 0.14f, 0.68f, 0.20f)
-                c(0.71f, 0.26f, 0.70f, 0.36f, 0.662f, 0.40f)
+                m(0.335f, 0.40f)
+                c(0.295f, 0.36f, 0.282f, 0.26f, 0.312f, 0.195f)
+                c(0.345f, 0.135f, 0.42f, hairTop, 0.5f, hairTop)
+                c(0.58f, hairTop, 0.655f, 0.135f, 0.688f, 0.195f)
+                c(0.718f, 0.26f, 0.705f, 0.36f, 0.665f, 0.40f)
                 l(0.5f, 0.40f); close()
             }
             drawPath(back, Brush.verticalGradient(listOf(hairLight, hairDark), h * hairTop, h * 0.40f))
 
-            // Ears.
+            // Ears, with a shaded bowl and a lighter rim.
             for ((x, dir) in listOf(0.334f to -1f, 0.666f to 1f)) {
                 drawOval(skinShade, o(x - 0.026f, 0.355f), Size(w * 0.052f, h * 0.105f))
-                drawArc(skin.copy(alpha = 0.8f), if (dir < 0) 100f else -80f, 160f, false,
-                    o(x - 0.014f, 0.375f), Size(w * 0.028f, h * 0.06f), style = Stroke(w * 0.006f, cap = StrokeCap.Round))
+                drawOval(Color.Black.copy(alpha = 0.10f), o(x - 0.014f, 0.375f), Size(w * 0.028f, h * 0.06f))
+                drawArc(skin, if (dir < 0) 100f else -80f, 160f, false,
+                    o(x - 0.02f, 0.362f), Size(w * 0.04f, h * 0.09f), style = Stroke(w * 0.007f, cap = StrokeCap.Round))
             }
 
-            // Face with soft shading, then cheeks.
-            drawPath(face, Brush.radialGradient(listOf(skinLight, skin, skinShade), o(0.47f, 0.37f), w * 0.26f))
+            // Face: base colour, then light and shade so it looks rounded, lit evenly from the front.
+            drawPath(face, Brush.radialGradient(listOf(skinLight, skin, skinShade), o(0.5f, 0.38f), w * 0.24f))
+            clipPath(face) {
+                fun glow(c: Color, x: Float, y: Float, r: Float) =
+                    drawCircle(Brush.radialGradient(listOf(c, c.copy(alpha = 0f)), o(x, y), w * r), w * r, o(x, y))
+                drawRect(Brush.horizontalGradient(0f to skinShade, 0.2f to skinShade.copy(alpha = 0f), 0.8f to skinShade.copy(alpha = 0f),
+                    1f to skinShade, startX = w * 0.332f, endX = w * 0.668f))
+                glow(skinLight.copy(alpha = 0.9f), 0.5f, faceTop + 0.08f, 0.11f)                   // forehead
+                for (x in listOf(0.415f, 0.585f)) {
+                    glow(skinLight.copy(alpha = 0.55f), x, 0.465f, 0.055f)                       // cheekbones
+                    glow(lip.copy(alpha = 0.16f), x - (0.5f - x) * 0.1f, 0.50f, 0.05f)          // a little colour in the cheeks
+                    glow(skinShade.copy(alpha = 0.45f), if (x < 0.5f) 0.355f else 0.645f, 0.53f, 0.07f)   // under the cheekbones
+                    glow(skinShade.copy(alpha = 0.40f), x + (0.5f - x) * 0.21f, eyeY - 0.004f, 0.05f)     // eye sockets
+                }
+                glow(skinLight.copy(alpha = 0.3f), 0.5f, chin - 0.035f, 0.045f)                  // chin
+                drawRect(Brush.verticalGradient(listOf(skinShade.copy(alpha = 0f), skinShade.copy(alpha = 0.6f)), h * (chin - 0.07f), h * chin))
+                drawRect(Brush.verticalGradient(listOf(hairDark.copy(alpha = 0.35f), Color.Transparent), h * (faceTop + 0.035f), h * (faceTop + 0.085f)))
+            }
             if (look.shadow) clipPath(face) { drawRect(Color.Black.copy(alpha = 0.26f), o(0.5f, 0f), Size(w * 0.5f, h)) }
 
-            // Hair over the forehead, parted on one side, with a few highlight strands.
+            // Hair over the forehead, parted on one side: strands and a band of shine.
             val fringe = Path().apply {
                 m(0.332f, 0.34f)
                 c(0.325f, 0.18f, 0.42f, hairTop + 0.015f, 0.52f, hairTop + 0.015f)
                 c(0.63f, hairTop + 0.015f, 0.678f, 0.19f, 0.668f, 0.34f)
-                c(0.65f, 0.25f, 0.60f, faceTop + 0.05f, 0.53f, faceTop + 0.045f)
-                c(0.46f, faceTop + 0.04f, 0.37f, 0.24f, 0.332f, 0.34f); close()
+                c(0.655f, 0.26f, 0.625f, faceTop + 0.035f, 0.575f, faceTop + 0.03f)       // right temple up to the parting side
+                c(0.535f, faceTop + 0.03f, 0.50f, faceTop + 0.07f, 0.455f, faceTop + 0.075f)  // a soft swept lock over the forehead
+                c(0.41f, faceTop + 0.08f, 0.36f, 0.25f, 0.332f, 0.34f); close()
             }
             drawPath(fringe, Brush.verticalGradient(listOf(hairLight, hairDark), h * hairTop, h * 0.30f))
-            val strand = Stroke(w * 0.005f, cap = StrokeCap.Round)
-            drawPath(Path().apply { m(0.40f, 0.17f); q(0.46f, hairTop + 0.03f, 0.55f, hairTop + 0.035f) }, hairLight.copy(alpha = 0.7f), style = strand)
-            drawPath(Path().apply { m(0.56f, 0.15f); q(0.63f, 0.17f, 0.655f, 0.25f) }, hairLight.copy(alpha = 0.6f), style = strand)
+            clipPath(fringe) {
+                drawPath(Path().apply { m(0.36f, 0.22f); q(0.5f, hairTop + 0.02f, 0.64f, 0.22f) },
+                    hairLight.copy(alpha = 0.45f), style = Stroke(w * 0.035f, cap = StrokeCap.Round))
+                val px = 0.465f; val py = hairTop + 0.02f                 // the parting
+                val strand = Stroke(w * 0.0035f, cap = StrokeCap.Round)
+                for ((k, t) in listOf(0.2f, 0.45f, 0.7f, 0.95f).withIndex()) {
+                    // Left of the parting: sweep out and down towards the temple. Right: across the crown towards the far side.
+                    drawPath(Path().apply { m(px - 0.01f, py + 0.01f * t); q(0.38f - 0.02f * t, 0.12f + 0.05f * t, 0.34f + 0.01f * t, 0.24f + 0.06f * t) },
+                        hairLight.copy(alpha = 0.30f), style = strand)
+                    drawPath(Path().apply { m(px + 0.01f, py + 0.008f * t); q(0.60f + 0.02f * t, 0.11f + 0.06f * t, 0.655f - 0.01f * t, 0.22f + 0.07f * t) },
+                        (if (k % 2 == 0) hairLight.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.12f)), style = strand)
+                }
+            }
 
-            // Eyebrows: arched, round-ended strokes.
-            val brow = Stroke(w * 0.010f, cap = StrokeCap.Round)
-            drawPath(Path().apply { m(0.392f, eyeY - 0.033f); q(0.43f, eyeY - 0.052f, 0.468f, eyeY - 0.040f) }, hairLight, style = brow)
-            drawPath(Path().apply { m(0.532f, eyeY - 0.040f); q(0.57f, eyeY - 0.052f, 0.608f, eyeY - 0.033f) }, hairLight, style = brow)
+            // Eyebrows: tapered, thicker at the inner end.
+            for (side in listOf(-1f, 1f)) {
+                fun x(v: Float) = 0.5f + side * (0.5f - v)
+                val brow = Path().apply {
+                    m(x(0.468f), eyeY - 0.038f)
+                    q(x(0.425f), eyeY - 0.052f, x(0.392f), eyeY - 0.033f)
+                    q(x(0.425f), eyeY - 0.060f, x(0.47f), eyeY - 0.047f); close()
+                }
+                drawPath(brow, Brush.horizontalGradient(listOf(hairLight, hairDark), w * x(0.47f), w * x(0.39f)))
+            }
 
-            // Eyes.
+            // Eyes: crease, white with a lid shadow, shaded iris, lash line with a small outer flick.
             for (ex in listOf(0.4325f, 0.5675f)) {
+                val out = if (ex < 0.5f) -1f else 1f
+                drawPath(Path().apply { m(ex - 0.03f, eyeY - 0.014f); q(ex, eyeY - 0.044f, ex + 0.03f, eyeY - 0.014f) },
+                    skinShade, style = Stroke(w * 0.004f, cap = StrokeCap.Round))
                 if (look.eyesClosed) {
-                    drawPath(Path().apply { m(ex - 0.032f, eyeY); q(ex, eyeY + 0.016f, ex + 0.032f, eyeY) }, ink, style = Stroke(w * 0.006f, cap = StrokeCap.Round))
+                    drawPath(Path().apply { m(ex - 0.034f, eyeY); q(ex, eyeY + 0.016f, ex + 0.034f, eyeY) }, ink, style = Stroke(w * 0.007f, cap = StrokeCap.Round))
                     for (dx in listOf(-0.018f, 0f, 0.018f))
                         drawLine(ink, o(ex + dx, eyeY + 0.008f), o(ex + dx * 1.2f, eyeY + 0.018f), w * 0.004f, cap = StrokeCap.Round)
                 } else {
                     val eye = Path().apply {
                         m(ex - 0.034f, eyeY); q(ex, eyeY - 0.03f, ex + 0.034f, eyeY); q(ex, eyeY + 0.022f, ex - 0.034f, eyeY); close()
                     }
-                    drawPath(eye, Color(0xFFF8F4F0))
+                    drawPath(eye, Color(0xFFF6F0EA))
                     clipPath(eye) {
-                        drawCircle(Color(0xFF6B4630), w * 0.014f, o(ex, eyeY - 0.002f))
-                        drawCircle(Color(0xFF1C1410), w * 0.0065f, o(ex, eyeY - 0.002f))
-                        drawCircle(Color.White, w * 0.0032f, o(ex + 0.005f, eyeY - 0.007f))
+                        val c = o(ex, eyeY - 0.002f)
+                        drawCircle(Brush.radialGradient(listOf(Color(0xFF9A6A45), Color(0xFF6B4630), Color(0xFF3A2416)), c, w * 0.015f), w * 0.015f, c)
+                        drawCircle(Color(0xFF140E0A), w * 0.0065f, c)
+                        drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.25f), Color.Transparent), h * (eyeY - 0.02f), h * (eyeY - 0.004f)))
+                        drawCircle(Color.White.copy(alpha = 0.9f), w * 0.0034f, o(ex + 0.005f, eyeY - 0.008f))
                     }
-                    drawPath(Path().apply { m(ex - 0.036f, eyeY + 0.001f); q(ex, eyeY - 0.032f, ex + 0.036f, eyeY + 0.001f) }, ink, style = Stroke(w * 0.006f, cap = StrokeCap.Round))
-                    drawPath(Path().apply { m(ex - 0.026f, eyeY + 0.008f); q(ex, eyeY + 0.02f, ex + 0.026f, eyeY + 0.008f) }, skinShade, style = Stroke(w * 0.003f, cap = StrokeCap.Round))
+                    drawPath(Path().apply { m(ex - 0.036f, eyeY + 0.001f); q(ex, eyeY - 0.033f, ex + 0.036f, eyeY + 0.001f) }, ink, style = Stroke(w * 0.0075f, cap = StrokeCap.Round))
+                    drawLine(ink, o(ex + out * 0.034f, eyeY), o(ex + out * 0.039f, eyeY - 0.003f), w * 0.004f, cap = StrokeCap.Round)
+                    drawPath(Path().apply { m(ex - 0.028f, eyeY + 0.008f); q(ex, eyeY + 0.021f, ex + 0.028f, eyeY + 0.008f) }, skinShade, style = Stroke(w * 0.003f, cap = StrokeCap.Round))
                 }
             }
 
-            // Nose: bridge line, soft tip shading, nostrils.
-            drawPath(Path().apply { m(0.512f, eyeY + 0.055f); q(0.518f, eyeY + 0.08f, 0.522f, eyeY + 0.096f) }, skinShade.copy(alpha = 0.6f), style = Stroke(w * 0.005f, cap = StrokeCap.Round))
-            drawOval(skinShade.copy(alpha = 0.35f), o(0.475f, eyeY + 0.088f), Size(w * 0.05f, h * 0.028f))
-            for (nx in listOf(0.485f, 0.515f)) drawOval(skinShade, o(nx - 0.009f, eyeY + 0.104f), Size(w * 0.018f, h * 0.009f))
+            // Nose, a little below the usual spot so the face has human thirds (eyes are fixed by the photo rules).
+            val ny = eyeY + 0.02f
+            // Nose: shaded sides, a highlight down the bridge and on the tip, nostril wings.
+            for (side in listOf(-1f, 1f)) {
+                fun x(v: Float) = 0.5f + side * v
+                drawPath(Path().apply { m(x(0.03f), ny + 0.086f); q(x(0.038f), ny + 0.104f, x(0.016f), ny + 0.108f) },
+                    skinShade, style = Stroke(w * 0.005f, cap = StrokeCap.Round))
+            }
+            drawLine(skinLight.copy(alpha = 0.35f), o(0.5f, ny + 0.04f), o(0.5f, ny + 0.078f), w * 0.012f, cap = StrokeCap.Round)
+            drawOval(skinShade.copy(alpha = 0.35f), o(0.475f, ny + 0.09f), Size(w * 0.05f, h * 0.026f))
+            drawCircle(skinLight.copy(alpha = 0.85f), w * 0.009f, o(0.5f, ny + 0.088f))
+            for (nx in listOf(0.486f, 0.514f)) drawOval(Color(0xFF8A5A42), o(nx - 0.008f, ny + 0.104f), Size(w * 0.016f, h * 0.008f))
 
-            // Mouth.
-            val my = 0.595f
+            // Philtrum, a soft shadow under the lower lip, then the mouth.
+            val my = 0.57f                      // a third of the way from nose to chin
+            for (px in listOf(0.492f, 0.508f))
+                drawLine(skinShade.copy(alpha = 0.22f), o(px, my - 0.03f), o(px + (px - 0.5f) * 0.5f, my - 0.014f), w * 0.005f, cap = StrokeCap.Round)
+            if (!look.teeth) drawOval(skinShade.copy(alpha = 0.40f), o(0.47f, my + 0.022f), Size(w * 0.06f, h * 0.014f))
             when {
                 look.teeth -> {
                     val open = Path().apply { m(0.438f, my - 0.008f); q(0.5f, my + 0.002f, 0.562f, my - 0.008f); q(0.5f, my + 0.065f, 0.438f, my - 0.008f); close() }
-                    drawPath(open, lipDark)
-                    clipPath(open) { drawRect(Color.White, o(0.43f, my - 0.01f), Size(w * 0.14f, h * 0.022f)) }
-                    drawPath(open, lip, style = Stroke(w * 0.006f))
+                    drawPath(open, Color(0xFF5A2A26))
+                    clipPath(open) { drawRect(Color(0xFFFBF8F2), o(0.43f, my - 0.01f), Size(w * 0.14f, h * 0.022f)) }
+                    drawPath(open, lip, style = Stroke(w * 0.007f))
                 }
                 look.smile -> {
                     drawPath(Path().apply { m(0.448f, my - 0.008f); q(0.5f, my + 0.022f, 0.552f, my - 0.008f) }, lipDark, style = Stroke(w * 0.006f, cap = StrokeCap.Round))
-                    drawPath(Path().apply { m(0.468f, my + 0.012f); q(0.5f, my + 0.026f, 0.532f, my + 0.012f) }, lip, style = Stroke(w * 0.008f, cap = StrokeCap.Round))
+                    drawPath(Path().apply { m(0.468f, my + 0.012f); q(0.5f, my + 0.026f, 0.532f, my + 0.012f) }, lip, style = Stroke(w * 0.009f, cap = StrokeCap.Round))
+                    for (cx in listOf(0.446f, 0.554f)) drawCircle(skinShade.copy(alpha = 0.5f), w * 0.004f, o(cx, my - 0.01f))
                 }
                 else -> {
-                    drawPath(Path().apply { m(0.456f, my); q(0.478f, my - 0.012f, 0.5f, my - 0.006f); q(0.522f, my - 0.012f, 0.544f, my); q(0.5f, my + 0.004f, 0.456f, my); close() }, lip)
-                    drawPath(Path().apply { m(0.462f, my + 0.002f); q(0.5f, my + 0.026f, 0.538f, my + 0.002f); close() }, lip.copy(alpha = 0.85f))
-                    drawPath(Path().apply { m(0.454f, my + 0.001f); q(0.5f, my + 0.006f, 0.546f, my + 0.001f) }, lipDark, style = Stroke(w * 0.004f, cap = StrokeCap.Round))
+                    // Upper lip a shade darker than the lower one, which catches a little light.
+                    drawPath(Path().apply { m(0.448f, my); q(0.475f, my - 0.014f, 0.5f, my - 0.007f); q(0.525f, my - 0.014f, 0.552f, my); q(0.5f, my + 0.004f, 0.448f, my); close() }, lipDark)
+                    drawPath(Path().apply { m(0.456f, my + 0.002f); q(0.5f, my + 0.03f, 0.544f, my + 0.002f); close() },
+                        Brush.verticalGradient(listOf(lip, lipDark), h * my, h * (my + 0.016f)))
+                    drawLine(Color.White.copy(alpha = 0.3f), o(0.49f, my + 0.009f), o(0.51f, my + 0.009f), w * 0.004f, cap = StrokeCap.Round)
+                    drawPath(Path().apply { m(0.446f, my + 0.001f); q(0.5f, my + 0.006f, 0.554f, my + 0.001f) }, Color(0xFF6E3530), style = Stroke(w * 0.004f, cap = StrokeCap.Round))
                 }
             }
 

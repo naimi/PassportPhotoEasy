@@ -1,7 +1,9 @@
 package com.example.passportphoto
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Paint
 import android.graphics.RectF
 import android.content.pm.PackageManager
@@ -26,7 +28,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            AppTheme {
                 Surface(Modifier.fillMaxSize()) { App() }
             }
         }
@@ -90,7 +91,7 @@ enum class Status(val label: String, val color: Color) {
 /** `section` is the guideline section (see Sections) that explains how to fix it. */
 data class Check(val status: Status, val title: String, val detail: String = "", val section: String = "")
 
-// ---- Image helpers: crop and measure only; pixels are never modified ----
+// ---- Image helpers: pixels are only modified by the optional white background and light correction ----
 
 fun decode(ctx: Context, uri: Uri): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
@@ -126,6 +127,9 @@ fun capSize(c: Bitmap, maxSide: Int = 1200): Bitmap {
 // `c` is the final photo (maybe with the white background); `orig` is the same crop before any background change.
 // Lighting is judged on `orig`, so a replaced white background can't hide or fake a lighting problem.
 // `cheekDiff` (from measureHead, skin-only) replaces the half-frame comparison for side lighting when available.
+/** Start of the side-lighting check's title; the Review step looks for it when the light correction evened it out. */
+const val SIDE_LIGHT = "One side of the face"
+
 fun analyze(c: Bitmap, orig: Bitmap = c, cheekDiff: Float? = null): List<Check> {
     val out = mutableListOf<Check>()
     if (min(c.width, c.height) >= 600) out += Check(Status.PASS, "Resolution ${c.width} × ${c.height} px", "Needs at least 600 pixels on the short side.")
@@ -166,8 +170,8 @@ fun analyze(c: Bitmap, orig: Bitmap = c, cheekDiff: Float? = null): List<Check> 
     val diff = cheekDiff ?: (abs(l - r) / k / max(1f, (l + r) / (2f * k)))
     out += when {
         diff < 0.15f -> Check(Status.PASS, "Lighting looks even across the face")
-        diff < 0.3f -> Check(Status.CHECK, "One side of the face is brighter", "Face a window or lamp so both sides get equal light.")
-        else -> Check(Status.FIX, "One side of the face is much brighter", "Face a window or lamp so both sides get equal light.")
+        diff < 0.3f -> Check(Status.CHECK, "$SIDE_LIGHT is brighter", "Face a window or lamp so both sides get equal light.")
+        else -> Check(Status.FIX, "$SIDE_LIGHT is much brighter", "Face a window or lamp so both sides get equal light.")
     }
 
     // Backlit: a window or lamp behind the person leaves the face dim and flat against a bright background.
@@ -553,14 +557,20 @@ fun boxSum(src: FloatArray, w: Int, h: Int, rad: Int): FloatArray {
     return out
 }
 
-// Final output: the framed crop, long side capped at 1200 px, optionally on white.
-// Second value: null if fine, otherwise why the white background wasn't applied (the plain crop is returned).
-suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, fw: Float, fh: Float, whiten: Boolean): Pair<Bitmap, String?> {
-    val c = capSize(cropFrame(b, off, s, fw, fh))
-    if (!whiten) return c to null
-    return try { placeOnWhite(c, SegEngine.SUBJECT, refine = false) to null }
-    catch (e: NoFaceException) { c to "No face found, so the background wasn’t replaced." }
-    catch (e: Exception) { c to "Couldn’t replace the background, so the original is kept." }
+// Final output: the framed crop, long side capped at 1200 px, optionally with light corrected and on white.
+// Also returns why the white background wasn't applied (null if it was, or wasn't asked for), and whether the light
+// correction lightened shadows on the face.
+class FinalCrop(val bitmap: Bitmap, val segMsg: String?, val shadowsLifted: Boolean)
+
+suspend fun finalCrop(b: Bitmap, off: Offset, s: Float, fw: Float, fh: Float, whiten: Boolean, enhance: EnhanceLevel? = null): FinalCrop {
+    val crop = capSize(cropFrame(b, off, s, fw, fh))
+    val e = enhance?.let { enhancePhoto(crop, it) }
+    val c = e?.bitmap ?: crop
+    val lifted = e?.shadowsLifted == true
+    if (!whiten) return FinalCrop(c, null, lifted)
+    return try { FinalCrop(placeOnWhite(c, SegEngine.SUBJECT, refine = false), null, lifted) }
+    catch (ex: NoFaceException) { FinalCrop(c, "No face found, so the background wasn’t replaced.", lifted) }
+    catch (ex: Exception) { FinalCrop(c, "Couldn’t replace the background, so the original is kept.", lifted) }
 }
 
 /** A digital file ready to save: the JPEG bytes and its pixel size. */
@@ -585,10 +595,10 @@ fun encodeDigital(c: Bitmap, ex: DigitalExport): DigitalFile? {
     }
 }
 
-fun savePhoto(ctx: Context, c: Bitmap, ex: DigitalExport): DigitalFile? {
+fun savePhoto(ctx: Context, c: Bitmap, ex: DigitalExport): Pair<DigitalFile, Uri>? {
     val f = encodeDigital(c, ex) ?: return null
     val tag = ex.label.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
-    return f.takeIf { saveBytes(ctx, it.bytes, "passport-photo-$tag-${System.currentTimeMillis()}.jpg") }
+    return saveBytes(ctx, f.bytes, "passport-photo-$tag-${System.currentTimeMillis()}.jpg")?.let { f to it }
 }
 
 // Date the photo was taken, from its EXIF data (gallery photos), or null if it has none.
@@ -656,20 +666,34 @@ fun saveTestCopies(ctx: Context, original: Bitmap, before: Bitmap, after: Bitmap
     } catch (e: Exception) { /* test copies are best-effort */ }
 }
 
-fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Boolean =
+fun saveJpeg(ctx: Context, bmp: Bitmap, name: String): Uri? =
     saveBytes(ctx, java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray(), name)
 
-/** Write ready-made JPEG bytes to Pictures/PassportPhoto. */
-fun saveBytes(ctx: Context, bytes: ByteArray, name: String): Boolean {
+/** Write ready-made JPEG bytes to Pictures/PassportPhoto. Returns the saved image, or null if it failed. */
+fun saveBytes(ctx: Context, bytes: ByteArray, name: String): Uri? {
     val v = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
         put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PassportPhoto")
     }
-    val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return false
+    val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return null
     val ok = try { ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes); true } ?: false } catch (e: Exception) { false }
     if (!ok) ctx.contentResolver.delete(uri, null, null)
-    return ok
+    return uri.takeIf { ok }
+}
+
+/** Open a saved image in the phone's gallery app. */
+fun openImage(ctx: Context, uri: Uri) = try {
+    ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+} catch (e: ActivityNotFoundException) {
+    Toast.makeText(ctx, "No app found to open the photo", Toast.LENGTH_LONG).show()
+}
+
+/** Share a saved image through the system share sheet. */
+fun shareImage(ctx: Context, uri: Uri) {
+    val send = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ctx.startActivity(Intent.createChooser(send, "Share photo"))
 }
 
 // 4 × 6 in print sheet, landscape, at 300 DPI = 1800 × 1200 px. The 3:2 shape fills 4×6 paper exactly,

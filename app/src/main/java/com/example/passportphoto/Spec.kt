@@ -88,7 +88,7 @@ val US_PASSPORT = PhotoSpec(
         DigitalExport("Online passport renewal", "Square JPEG, 1200 × 1200 px.", 1200),
     ),
     sizeLabel = "2 in",
-    summary = "2 × 2 in · plain white background · no glasses",
+    summary = "Plain white background · no glasses",
     headMin = 0.50f, headMax = 0.69f,
     eyeMin = 0.56f, eyeMax = 0.69f,
     chin = 0.70f,
@@ -181,7 +181,7 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
         DigitalExport("Passport online application", "Square JPEG, 1200 × 1200 px. Check the portal’s upload limits.", 1200),
     ),
     sizeLabel = "2 in",
-    summary = "2 × 2 in · white background · coloured top · no glasses",
+    summary = "White background · coloured top · no glasses",
     headMin = 0.50f, headMax = 0.69f,
     eyeMin = 0.56f, eyeMax = 0.69f,
     chin = 0.70f,
@@ -257,7 +257,7 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
 val STANDARD_2X2 = US_PASSPORT.copy(
     name = "2 × 2 in", country = "", shortName = "",
     forWhat = "Any form that asks for 2 × 2 in",
-    summary = "2 × 2 in · plain white background",
+    summary = "Plain white background",
     whiteBgNote = "Many offices reject photos changed with software, filters, or AI. A real white wall is the safest choice.",
     digital = listOf(DigitalExport("Digital photo", "Square JPEG, 1200 × 1200 px. Check your form for any file size limits.", 1200)),
     manualChecks = listOf("No glasses, hat, or headphones", "Neutral expression or a natural smile, mouth closed"),
@@ -289,7 +289,7 @@ private fun standardSizeGuide(size: String, head: String) = STANDARD_2X2.guide.m
 val STANDARD_35X45 = STANDARD_2X2.copy(
     name = "35 × 45 mm", sizeText = "35 × 45 mm (1.38 × 1.77 in)",
     forWhat = "UK, Europe and many visa forms",
-    summary = "35 × 45 mm · plain light background",
+    summary = "Plain light background",
     digital = listOf(DigitalExport("Digital photo", "JPEG, 1200 px tall. Check your form for any file size limits.", 1200)),
     sizeLabel = "35 mm", heightLabel = "45 mm", widthMm = 35f, heightMm = 45f,
     // Head 29–36 mm of 45 mm: covers the UK (29–34 mm) and Schengen visa centres (32–36 mm). Oval aims ~72%.
@@ -301,7 +301,7 @@ val STANDARD_35X45 = STANDARD_2X2.copy(
 val STANDARD_50X70 = STANDARD_2X2.copy(
     name = "50 × 70 mm", sizeText = "50 × 70 mm (1.97 × 2.76 in)",
     forWhat = "For example Canada",
-    summary = "50 × 70 mm · plain light background",
+    summary = "Plain light background",
     digital = listOf(DigitalExport("Digital photo", "JPEG, 1200 px tall. Check your form for any file size limits.", 1200)),
     sizeLabel = "50 mm", heightLabel = "70 mm", widthMm = 50f, heightMm = 70f,
     headMin = 0.44f, headMax = 0.51f, chin = 0.68f,     // head 31–36 mm of 70 mm
