@@ -1,0 +1,63 @@
+package com.example.passportphoto
+
+import android.graphics.Bitmap
+import android.net.Uri
+import kotlinx.coroutines.CompletableDeferred
+
+fun testPhoto(): Bitmap = Bitmap.createBitmap(1000, 2000, Bitmap.Config.ARGB_8888)
+
+/** A head that passes every size and position check for the US passport. */
+val GOOD_HEAD = HeadMeasure(top = US_PASSPORT.chin - 0.6f, chin = US_PASSPORT.chin, eyes = 0.4f)
+
+/** Image processing with made-up results and no ML Kit. */
+class FakePhotoProcessor : PhotoProcessor {
+    var head: HeadMeasure? = GOOD_HEAD
+    var checks = listOf(Check(Status.PASS, "ok"))
+    var shadowsLifted = false
+    var turned = 0f
+    var cropGate: CompletableDeferred<Unit>? = null      // set to hold finalCrop until completed
+    val plain = testPhoto()
+    val crops = mutableListOf<CropInput>()               // one per analysis run
+    val measured = mutableListOf<Bitmap>()
+
+    override suspend fun measureHead(photo: Bitmap): HeadMeasure? { measured += photo; return head }
+    override suspend fun finalCrop(input: CropInput): FinalCrop {
+        crops += input
+        cropGate?.await()
+        return FinalCrop(testPhoto(), null, shadowsLifted, turned)
+    }
+    override fun plainCrop(input: CropInput) = plain
+    override fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?) = checks
+    override fun renderPrintSheet(photo: Bitmap, spec: PhotoSpec, fourUp: Boolean) = photo
+}
+
+class FakeImageRepository : ImageRepository {
+    var openFails = false
+    var openGate: CompletableDeferred<Unit>? = null      // set to hold decode until completed
+    var saveFails = false
+    var saveGate: CompletableDeferred<Unit>? = null      // set to hold savePhoto until completed
+    val digitalSaves = mutableListOf<DigitalExport>()
+    val printSaves = mutableListOf<Int>()                // copies per sheet
+
+    override suspend fun decode(uri: Uri): Bitmap {
+        openGate?.await()
+        if (openFails) throw java.io.IOException("can't open")
+        return testPhoto()
+    }
+    override suspend fun photoDate(uri: Uri) = 7L
+    override suspend fun savePhoto(photo: Bitmap, export: DigitalExport): SavedImage? {
+        digitalSaves += export
+        saveGate?.await()
+        return image()
+    }
+    override suspend fun savePrintSheet(sheet: Bitmap, copies: Int): SavedImage? { printSaves += copies; return image() }
+    override suspend fun saveTestCopies(original: Bitmap, after: Bitmap, before: () -> Bitmap) {}
+    private fun image() = if (saveFails) null else SavedImage(Uri.EMPTY, "saved")
+}
+
+class FakeSettingsRepository(var spec: PhotoSpec = US_PASSPORT) : SettingsRepository {
+    override fun loadSpec() = spec
+    override fun saveSpec(spec: PhotoSpec) { this.spec = spec }
+    override var voice = false
+    override var autoCapture = true
+}
