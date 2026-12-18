@@ -63,10 +63,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -75,8 +72,8 @@ import kotlin.math.roundToInt
 fun App() {
     val ctx = LocalContext.current
     // Photo, crop, analysis and step all live in the ViewModel, so they survive the activity being rebuilt.
-    val vm: PhotoViewModel = viewModel { PhotoViewModel(AndroidImageRepository(ctx), PrefsSettingsRepository(ctx)) }
-    // A snapshot for drawing. Callbacks and effects that need the value right now read vm.state.value instead.
+    val vm: PhotoViewModel = viewModel { PhotoViewModel(AndroidImageRepository(ctx), PrefsSettingsRepository(ctx), MlKitPhotoProcessor()) }
+    // A snapshot for drawing. Callbacks that need the value right now read vm.state.value instead.
     val state by vm.state.collectAsStateWithLifecycle()
     val spec = state.spec
 
@@ -99,71 +96,6 @@ fun App() {
     val choosePhoto = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     val retake = { if (vm.state.value.fromCamera) takePhoto() else choosePhoto() }
-
-    // Automatic framing: find the head in the whole photo, then zoom and move so it has the chosen size's head size
-    // and the chin sits on its chin line. Runs for each new photo and when the size changes. The user can still
-    // drag and pinch afterwards. If the head is already too big for the size, it stays at the closest fit (zoom 1).
-    var fullMeasure by remember { mutableStateOf<Pair<Bitmap, HeadMeasure?>?>(null) }
-    LaunchedEffect(state.source, spec) {
-        val img = state.source ?: return@LaunchedEffect
-        vm.onFramingStarted()
-        val m = fullMeasure?.takeIf { it.first === img }?.second
-            ?: withContext(Dispatchers.Default) { measureHead(img) }.also { fullMeasure = img to it }
-        if (m == null) return@LaunchedEffect
-        vm.state.map { it.crop.frameWidth }.first { it > 0f }
-        vm.onHeadFound(m)
-    }
-
-    // Re-crop and re-check shortly after the user stops moving the photo.
-    val input = state.cropInput
-    LaunchedEffect(input) {
-        if (input != null) {
-            val (b, crop, edits) = input
-            val (whiten, enhance, level) = edits
-            val off = crop.offset; val s = input.scale; val frame = crop.frameWidth; val frameH = input.frameHeight
-            delay(300)
-            vm.onAnalysisStarted()
-            val fc = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, frameH, whiten, if (enhance) level else null, straighten = enhance) }
-            val c = fc.bitmap
-            vm.onCropReady(input, fc)
-            val m = withContext(Dispatchers.Default) { measureHead(c) }
-            vm.onHeadMeasured(m)
-            // Lighting checks look at the crop before any background or light change.
-            val plain = if (!whiten && !enhance && fc.turned == 0f) c else withContext(Dispatchers.Default) {
-                capSize(cropFrame(b, off, s, frame, frameH))
-            }
-            // So does the cheek comparison: measured on the edited photo, brightening could hide side lighting.
-            val cheeks = (if (plain === c) m else withContext(Dispatchers.Default) { measureHead(plain) })?.cheekDiff
-            vm.onOriginalReady(if (plain === c) null else plain)
-            // Light correction that actually evened out side lighting (measured on the result) turns the original's
-            // side-lighting warning into a note that the photo was edited. Otherwise the original's result stands.
-            val evened0 = enhance && fc.shadowsLifted && (m?.cheekDiff ?: 1f) < 0.15f
-            val photo = vm.state.value
-            val base = headChecks(m, spec, crop.zoom <= 1.01f, off.y >= -1f) + poseChecks(m, spec) + photoChecks(spec, m, plain, photo.fromCamera, photo.takenAt) + withContext(Dispatchers.Default) { analyze(c, plain, cheeks) }
-            // Only counts if the original photo actually had a side-lighting warning to replace.
-            val evened = evened0 && base.any { it.title.startsWith(SIDE_LIGHT) }
-            val all = base +
-                // Never call an edited photo simply "ready".
-                // One note for the edit; it says so when the photo was also turned to level the eyes.
-                (if (enhance && (!evened || fc.turned != 0f)) {
-                    val deg = "%.0f".format(abs(fc.turned).coerceAtLeast(1f))
-                    val title = when {
-                        fc.turned == 0f -> "Photo was enhanced"
-                        evened -> "Turned $deg° to level your eyes"
-                        else -> "Photo was enhanced and turned $deg° to level your eyes"
-                    }
-                    listOf(Check(Status.CHECK, title, "Edited photos may be rejected. Turn off “Enhance photo” to be safe."))
-                } else emptyList())
-            vm.onChecksReady(all.map { ch ->
-                if (evened && ch.title.startsWith(SIDE_LIGHT)) Check(Status.CHECK, "Side lighting was evened out",
-                    "The original photo had uneven light, and edited photos may be rejected. Retaking while facing a window is safest.")
-                else ch
-            })
-        }
-    }
-
-    // Skip Adjust when a new photo's automatic framing passes (see advanceIfFramed).
-    LaunchedEffect(state.framing, state.busy, state.head, state.step, state.guide) { vm.advanceIfFramed() }
 
     BackHandler(enabled = state.guide != null || state.step != Step.CHOOSE) { vm.onBack() }
 

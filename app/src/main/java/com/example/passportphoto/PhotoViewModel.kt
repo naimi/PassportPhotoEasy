@@ -4,12 +4,23 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /** Something the UI does once, rather than state it shows. */
 sealed interface UiEvent {
@@ -20,13 +31,36 @@ sealed interface UiEvent {
  * Owns the state of the photo in progress. The UI reads `state` and reports what happened through the on… functions.
  * Survives the activity being rebuilt (dark-mode switch, font size or language change, folding a foldable).
  */
-class PhotoViewModel(private val images: ImageRepository, private val settings: SettingsRepository) : ViewModel() {
+class PhotoViewModel(
+    private val images: ImageRepository,
+    private val settings: SettingsRepository,
+    private val processor: PhotoProcessor,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,   // where the image processing runs
+) : ViewModel() {
     private val _state = MutableStateFlow(PhotoUiState(spec = settings.loadSpec()))
     val state: StateFlow<PhotoUiState> = _state.asStateFlow()
 
     // Buffered, so an event sent while the screen is being rebuilt is delivered afterwards instead of lost.
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
+
+    /** Head measurement of the whole photo, kept so changing the size doesn't measure it again. */
+    private var fullMeasure: Pair<Bitmap, HeadMeasure?>? = null
+
+    init {
+        // Both restart from scratch, cancelling work in progress, as soon as their inputs change.
+        viewModelScope.launch {
+            state.map { it.source to it.spec }.distinctUntilChanged().collectLatest { (photo, _) -> if (photo != null) autoFrame(photo) }
+        }
+        viewModelScope.launch {
+            state.map { it.cropInput }.distinctUntilChanged().collectLatest { input ->
+                if (input != null) {
+                    delay(300)          // wait until the user stops moving the photo
+                    cropAndCheck(input)
+                }
+            }
+        }
+    }
 
     // ---- Navigation ----
 
@@ -51,7 +85,7 @@ class PhotoViewModel(private val images: ImageRepository, private val settings: 
 
     fun onBack() = _state.update {
         when {
-            it.guide != null -> it.copy(guide = null)
+            it.guide != null -> it.copy(guide = null).advancedIfFramed()
             it.step == Step.CHOOSE || it.step == Step.START -> it.copy(step = Step.CHOOSE)
             it.step == Step.SAVE -> it.copy(step = Step.REVIEW)
             it.step == Step.REVIEW -> it.copy(step = Step.ADJUST)
@@ -61,7 +95,7 @@ class PhotoViewModel(private val images: ImageRepository, private val settings: 
 
     fun onCameraOpened() = _state.update { it.copy(step = Step.CAMERA) }
     fun onGuideOpened(section: String) = _state.update { it.copy(guide = section) }
-    fun onGuideClosed() = _state.update { it.copy(guide = null) }
+    fun onGuideClosed() = _state.update { it.copy(guide = null).advancedIfFramed() }
 
     /** Back to Start without a photo. The enhance strength and photos per sheet are kept. */
     fun onStartOver() = _state.update {
@@ -94,7 +128,9 @@ class PhotoViewModel(private val images: ImageRepository, private val settings: 
 
     fun onFrameMeasured(width: Float) = _state.update {
         val measured = it.copy(crop = it.crop.copy(frameWidth = width))
-        if (it.framing.needsCenter) measured.centered() else measured
+        val old = it.crop.frameWidth
+        // The offset is in screen pixels, so it means nothing in a frame of another width (e.g. after unfolding the phone).
+        if (it.framing.needsCenter || (old > 0f && old != width)) measured.centered() else measured
     }
 
     /** The user dragged or pinched the photo; `centroid` and `pan` are in screen pixels. */
@@ -132,45 +168,91 @@ class PhotoViewModel(private val images: ImageRepository, private val settings: 
     fun onFourUpChanged(on: Boolean) = _state.update { it.copy(fourUp = on) }
     fun onSaved(key: String, image: SavedImage) = _state.update { it.copy(saved = it.saved + (key to image)) }
 
-    // ---- Temporary: results of the pipeline that still runs in App(). Goes away when it moves in here (step 3). ----
+    // ---- Pipeline: automatic framing, then crop and checks ----
 
-    fun onFramingStarted() = _state.update { it.centered() }
+    /**
+     * Find the head in the whole photo, then zoom and move so it has the chosen size's head size and the chin sits on
+     * its chin line. Runs for each new photo and when the size changes, and again if the frame's width changes. The
+     * user can still drag and pinch afterwards. If the head is already too big for the size, it stays at the closest
+     * fit (zoom 1).
+     */
+    private suspend fun autoFrame(photo: Bitmap) {
+        _state.update { it.centered() }
+        val m = fullMeasure?.takeIf { it.first === photo }?.second
+            ?: withContext(dispatcher) { processor.measureHead(photo) }.also { fullMeasure = photo to it }
+        if (m == null) return
+        state.map { it.crop.frameWidth }.filter { it > 0f }.distinctUntilChanged().collect {
+            _state.update { it.framedOn(m).advancedIfFramed() }
+        }
+    }
 
-    /** Zoom and move so the head has the spec's head size and the chin sits on its chin line. */
-    fun onHeadFound(m: HeadMeasure) = _state.update {
-        val input = it.cropInput ?: return@update it
-        val img = input.source; val spec = it.spec
+    private fun PhotoUiState.framedOn(m: HeadMeasure): PhotoUiState {
+        val input = cropInput ?: return this
+        val img = input.source
         val fw = input.crop.frameWidth; val fh = input.frameHeight
         val base = coverScale(img, fw, fh)
         val target = (spec.headMin + spec.headMax) / 2f * fh          // head height on screen we want
         val z = (target / (m.head * img.height) / base).coerceIn(1f, 4f)
         val sEff = base * z
-        it.copy(
-            crop = it.crop.copy(zoom = z, offset = clampOff(
+        return copy(
+            crop = crop.copy(zoom = z, offset = clampOff(
                 Offset(fw / 2f - m.centerX * img.width * sEff, spec.chin * fh - m.chin * img.height * sEff),
                 sEff, img, fw, fh,
             )),
-            framing = it.framing.copy(framed = true),
+            framing = framing.copy(framed = true),
         )
     }
 
-    fun onAnalysisStarted() = _state.update { it.copy(busy = true) }
-
-    fun onCropReady(input: CropInput, crop: FinalCrop) = _state.update {
-        val next = it.copy(segFailed = crop.segMsg != null, segMsg = crop.segMsg, result = crop.bitmap)
-        // The analysis also re-runs when the screen is rebuilt (theme change, coming back to the app);
-        // only forget what was saved if the photo itself changed.
-        if (input == it.savedFrom) next else next.copy(saved = emptyMap(), savedFrom = input)
-    }
-
-    fun onHeadMeasured(head: HeadMeasure?) = _state.update { it.copy(head = head) }
-    fun onOriginalReady(original: Bitmap?) = _state.update { it.copy(original = original) }
-    fun onChecksReady(checks: List<Check>) = _state.update { it.copy(checks = checks, busy = false) }
-
     /** A new photo whose automatic framing passes skips Adjust. Otherwise Adjust stays open for the user to fix it. */
-    fun advanceIfFramed() = _state.update {
-        if (it.framing.autoNext && it.framing.framed && !it.busy && it.step == Step.ADJUST && it.guide == null &&
-            it.head != null && headChecks(it.head, it.spec).all { c -> c.status == Status.PASS }
-        ) it.copy(framing = it.framing.copy(autoNext = false), step = Step.REVIEW) else it
+    private fun PhotoUiState.advancedIfFramed() =
+        if (framing.autoNext && framing.framed && !busy && step == Step.ADJUST && guide == null &&
+            head != null && headChecks(head, spec).all { it.status == Status.PASS }
+        ) copy(framing = framing.copy(autoNext = false), step = Step.REVIEW) else this
+
+    private suspend fun cropAndCheck(input: CropInput) {
+        val spec = input.spec
+        val (whiten, enhance) = input.edits
+        _state.update { it.copy(busy = true) }
+        val fc = withContext(dispatcher) { processor.finalCrop(input) }
+        val c = fc.bitmap
+        _state.update {
+            val next = it.copy(segFailed = fc.segMsg != null, segMsg = fc.segMsg, result = c)
+            // This can run again for the same input (e.g. an edit switched on and straight back off);
+            // only forget what was saved if the photo itself changed.
+            if (input == it.savedFrom) next else next.copy(saved = emptyMap(), savedFrom = input)
+        }
+        val m = withContext(dispatcher) { processor.measureHead(c) }
+        _state.update { it.copy(head = m) }
+        // Lighting checks look at the crop before any background or light change.
+        val plain = if (!whiten && !enhance && fc.turned == 0f) c else withContext(dispatcher) { processor.plainCrop(input) }
+        // So does the cheek comparison: measured on the edited photo, brightening could hide side lighting.
+        val cheeks = (if (plain === c) m else withContext(dispatcher) { processor.measureHead(plain) })?.cheekDiff
+        _state.update { it.copy(original = if (plain === c) null else plain) }
+        // Light correction that actually evened out side lighting (measured on the result) turns the original's
+        // side-lighting warning into a note that the photo was edited. Otherwise the original's result stands.
+        val evened0 = enhance && fc.shadowsLifted && (m?.cheekDiff ?: 1f) < 0.15f
+        val photo = state.value
+        val base = headChecks(m, spec, input.crop.zoom <= 1.01f, input.crop.offset.y >= -1f) + poseChecks(m, spec) +
+            photoChecks(spec, m, plain, photo.fromCamera, photo.takenAt) + withContext(dispatcher) { processor.analyze(c, plain, cheeks) }
+        // Only counts if the original photo actually had a side-lighting warning to replace.
+        val evened = evened0 && base.any { it.title.startsWith(SIDE_LIGHT) }
+        val all = base +
+            // Never call an edited photo simply "ready".
+            // One note for the edit; it says so when the photo was also turned to level the eyes.
+            (if (enhance && (!evened || fc.turned != 0f)) {
+                val deg = "%.0f".format(abs(fc.turned).coerceAtLeast(1f))
+                val title = when {
+                    fc.turned == 0f -> "Photo was enhanced"
+                    evened -> "Turned $deg° to level your eyes"
+                    else -> "Photo was enhanced and turned $deg° to level your eyes"
+                }
+                listOf(Check(Status.CHECK, title, "Edited photos may be rejected. Turn off “Enhance photo” to be safe."))
+            } else emptyList())
+        val checks = all.map { ch ->
+            if (evened && ch.title.startsWith(SIDE_LIGHT)) Check(Status.CHECK, "Side lighting was evened out",
+                "The original photo had uneven light, and edited photos may be rejected. Retaking while facing a window is safest.")
+            else ch
+        }
+        _state.update { it.copy(checks = checks, busy = false).advancedIfFramed() }
     }
 }
