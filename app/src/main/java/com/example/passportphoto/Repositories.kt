@@ -19,7 +19,7 @@ interface ImageRepository {
     /** Save a print sheet with `copies` photos on it to the gallery, or null if that failed. */
     suspend fun savePrintSheet(sheet: Bitmap, copies: Int): SavedImage?
     /** Debug builds only, otherwise does nothing: keep a save's inputs and output for background testing. */
-    suspend fun saveTestCopies(original: Bitmap, before: Bitmap, after: Bitmap)
+    suspend fun saveTestCopies(original: Bitmap, after: Bitmap, before: () -> Bitmap)
 }
 
 class AndroidImageRepository @Inject constructor(
@@ -37,8 +37,8 @@ class AndroidImageRepository @Inject constructor(
         saveJpeg(ctx, sheet, "passport-photo-4x6-${copies}up-${System.currentTimeMillis()}.jpg")?.let { SavedImage(it, "4×6 print sheet") }
     }
 
-    override suspend fun saveTestCopies(original: Bitmap, before: Bitmap, after: Bitmap) = withContext(io) {
-        if (isDebugBuild(ctx)) saveTestCopies(ctx, original, before, after)
+    override suspend fun saveTestCopies(original: Bitmap, after: Bitmap, before: () -> Bitmap) = withContext(io) {
+        if (isDebugBuild(ctx)) saveTestCopies(ctx, original, before(), after)
     }
 }
 
@@ -46,6 +46,8 @@ class AndroidImageRepository @Inject constructor(
 interface SettingsRepository {
     fun loadSpec(): PhotoSpec
     fun saveSpec(spec: PhotoSpec)
+    var voice: Boolean          // spoken hints in the camera
+    var autoCapture: Boolean
 }
 
 class PrefsSettingsRepository @Inject constructor(@ApplicationContext context: Context) : SettingsRepository {
@@ -62,4 +64,12 @@ class PrefsSettingsRepository @Inject constructor(@ApplicationContext context: C
     }
 
     override fun saveSpec(spec: PhotoSpec) = prefs.edit().putString("spec", spec.name).apply()
+
+    override var voice: Boolean
+        get() = prefs.getBoolean("voice", false)
+        set(on) = prefs.edit().putBoolean("voice", on).apply()
+
+    override var autoCapture: Boolean
+        get() = prefs.getBoolean("auto", true)
+        set(on) = prefs.edit().putBoolean("auto", on).apply()
 }

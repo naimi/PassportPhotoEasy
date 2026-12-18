@@ -60,10 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -77,17 +74,22 @@ fun App() {
     val state by vm.state.collectAsStateWithLifecycle()
     val spec = state.spec
 
+    fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
     LaunchedEffect(vm) {
         vm.events.collect { event ->
             when (event) {
-                UiEvent.PhotoNotOpened -> Toast.makeText(ctx, "That photo couldn’t be opened. Choose a JPEG or PNG.", Toast.LENGTH_LONG).show()
+                UiEvent.PhotoNotOpened -> toast("That photo couldn’t be opened. Choose a JPEG or PNG.")
+                UiEvent.PhotoNotSaved -> toast("Couldn’t save the photo")
+                UiEvent.PrintSheetNotSaved -> toast("Couldn’t save the print sheet")
+                is UiEvent.OpenImage -> openImage(ctx, event.uri)
+                is UiEvent.ShareImage -> shareImage(ctx, event.uri)
             }
         }
     }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.onPhotoPicked(u, fromCamera = false) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.onCameraOpened() else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
+        if (ok) vm.onCameraOpened() else toast("Camera permission is needed to take a photo.")
     }
     val takePhoto = {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) vm.onCameraOpened()
@@ -112,7 +114,8 @@ fun App() {
             spec, takePhoto, choosePhoto, onGuide = { vm.onGuideOpened(spec.guide.first().id) }, onBack = vm::onBack,
         )
         Step.CAMERA -> CameraScreen(
-            onPhoto = { vm.onPhotoPicked(it, fromCamera = true) }, onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) }, spec = CAPTURE_FRAMING,
+            onPhoto = { vm.onPhotoPicked(it, fromCamera = true) }, onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) },
+            voice = state.voice, onVoice = vm::onVoiceChanged, auto = state.autoCapture, onAuto = vm::onAutoCaptureChanged, spec = CAPTURE_FRAMING,
         )
         Step.ADJUST -> state.source?.let { photo ->
             AdjustScreen(
@@ -131,17 +134,10 @@ fun App() {
             retakeLabel = state.retakeLabel, onRetake = retake,
         )
         Step.SAVE -> SaveScreen(
-            spec, state.result, state.busy, state.fourUp, vm::onFourUpChanged, state.edits.whiten && state.segFailed,
-            state.saved, onSaved = vm::onSaved,
+            spec, state.canSave, state.backgroundFailed, state.saved,
+            sheet = state.printSheet?.image, fourUp = state.fourUp, onFourUp = vm::onFourUpChanged,
+            onSaveDigital = vm::onSaveDigital, onSavePrint = vm::onSavePrintSheet, onOpen = vm::onOpenImage, onShare = vm::onShareImage,
             onGuide = vm::onGuideOpened, onBack = vm::onBack, onStartOver = vm::onStartOver,
-            // Debug builds only: keep the original, the plain crop and the result for background testing.
-            onSavedDigital = { after ->
-                val made = vm.state.value.cropInput
-                if (made != null && isDebugBuild(ctx)) {
-                    val before = capSize(cropFrame(made.source, made.crop.offset, made.scale, made.crop.frameWidth, made.frameHeight))
-                    saveTestCopies(ctx, made.source, before, after)
-                }
-            },
         )
     }
 }
@@ -536,22 +532,11 @@ private fun Verdict(checks: List<Check>, busy: Boolean, manualLeft: Int) {
 
 @Composable
 fun SaveScreen(
-    spec: PhotoSpec, result: Bitmap?, busy: Boolean, fourUp: Boolean, onFourUp: (Boolean) -> Unit, bgFailed: Boolean,
-    saved: Map<String, SavedImage>, onSaved: (String, SavedImage) -> Unit,
+    spec: PhotoSpec, canSave: Boolean, bgFailed: Boolean, saved: Map<String, SavedImage>,
+    sheet: Bitmap?, fourUp: Boolean, onFourUp: (Boolean) -> Unit,
+    onSaveDigital: (DigitalExport) -> Unit, onSavePrint: () -> Unit, onOpen: (Uri) -> Unit, onShare: (Uri) -> Unit,
     onGuide: (String) -> Unit, onBack: () -> Unit, onStartOver: () -> Unit,
-    onSavedDigital: (Bitmap) -> Unit = {},
 ) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var sheet by remember { mutableStateOf<Bitmap?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    val printKey = "print-$fourUp"
-    LaunchedEffect(result, fourUp) {
-        sheet = result?.let { r -> withContext(Dispatchers.Default) { renderPrintSheet(r, spec, fourUp) } }
-    }
-    val canSave = result != null && !busy && !bgFailed && !saving
-    fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-
     StepScaffold(
         "Save", 4, onBack,
         bottom = { OutlinedButton(onStartOver, Modifier.fillMaxWidth()) { Text("Start over") } },
@@ -569,18 +554,9 @@ fun SaveScreen(
                             if (spec.digital.size > 1) Text(ex.label, style = MaterialTheme.typography.bodyLarge)
                             Text(ex.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (ex.label !in saved) FilledTonalButton(enabled = canSave, onClick = {
-                            val r = result ?: return@FilledTonalButton
-                            saving = true
-                            scope.launch {
-                                val f = withContext(Dispatchers.IO) { savePhoto(ctx, r, ex)?.also { onSavedDigital(r) } }
-                                if (f != null) onSaved(ex.label, SavedImage(f.second, "${f.first.width} × ${f.first.height} px, ${f.first.kb} KB"))
-                                else toast("Couldn’t save the photo")
-                                saving = false
-                            }
-                        }, modifier = Modifier.semantics { contentDescription = "Save for ${ex.label}" }) { Text("Save") }
+                        if (ex.label !in saved) FilledTonalButton(enabled = canSave, onClick = { onSaveDigital(ex) }, modifier = Modifier.semantics { contentDescription = "Save for ${ex.label}" }) { Text("Save") }
                     }
-                    saved[ex.label]?.let { SavedRow(it) }
+                    saved[ex.label]?.let { SavedRow(it, onOpen, onShare) }
                 }
             }
         }
@@ -602,20 +578,9 @@ fun SaveScreen(
                         Modifier.fillMaxWidth().aspectRatio(1.5f).border(1.dp, MaterialTheme.colorScheme.outline))
                 }
                 if (fourUp && spec.widthMm == spec.heightMm) Text("The shop may trim about 1 mm off the outer edges.", style = MaterialTheme.typography.bodySmall)
-                val savedPrint = saved[printKey]
-                if (savedPrint != null) SavedRow(savedPrint)
-                else FilledTonalButton(enabled = canSave && sheet != null, onClick = {
-                    val sh = sheet ?: return@FilledTonalButton
-                    saving = true
-                    scope.launch {
-                        val uri = withContext(Dispatchers.IO) {
-                            saveJpeg(ctx, sh, "passport-photo-4x6-${if (spec.widthMm != spec.heightMm) copiesPerSheet(spec) else if (fourUp) 4 else 2}up-${System.currentTimeMillis()}.jpg")
-                        }
-                        if (uri != null) onSaved(printKey, SavedImage(uri, "4×6 print sheet"))
-                        else toast("Couldn’t save the print sheet")
-                        saving = false
-                    }
-                }) { Text("Save print") }
+                val savedPrint = saved[printKey(fourUp)]
+                if (savedPrint != null) SavedRow(savedPrint, onOpen, onShare)
+                else FilledTonalButton(enabled = canSave && sheet != null, onClick = onSavePrint) { Text("Save print") }
             }
         }
     }
@@ -623,8 +588,7 @@ fun SaveScreen(
 
 /** Shown in place of a Save button once the image is in the gallery: confirmation, then Open and Share. */
 @Composable
-private fun SavedRow(image: SavedImage) {
-    val ctx = LocalContext.current
+private fun SavedRow(image: SavedImage, onOpen: (Uri) -> Unit, onShare: (Uri) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)) {
             Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
@@ -636,8 +600,8 @@ private fun SavedRow(image: SavedImage) {
                 }
             }
             Row(Modifier.align(Alignment.End)) {
-                TextButton({ openImage(ctx, image.uri) }) { Text("Open") }
-                TextButton({ shareImage(ctx, image.uri) }) { Text("Share") }
+                TextButton({ onOpen(image.uri) }) { Text("Open") }
+                TextButton({ onShare(image.uri) }) { Text("Share") }
             }
         }
     }

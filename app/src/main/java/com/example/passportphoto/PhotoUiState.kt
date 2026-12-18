@@ -9,6 +9,12 @@ enum class Step { CHOOSE, START, CAMERA, ADJUST, REVIEW, SAVE }
 /** An image saved to the gallery, and a short description such as "600 × 600 px, 180 KB". */
 data class SavedImage(val uri: Uri, val info: String)
 
+/** Key for a saved print sheet in PhotoUiState.saved; digital photos use their export's label. */
+fun printKey(fourUp: Boolean) = "print-$fourUp"
+
+/** The print sheet shown on Save, and the layout it was made with. */
+data class PrintSheet(val image: Bitmap, val fourUp: Boolean)
+
 /** Where the photo sits in the crop frame. `offset` and `frameWidth` are in screen pixels. */
 data class CropState(val zoom: Float = 1f, val offset: Offset = Offset.Zero, val frameWidth: Float = 0f)
 
@@ -39,6 +45,10 @@ data class PhotoUiState(
     val step: Step = Step.CHOOSE,
     val guide: String? = null,          // open guideline section, or null
 
+    // Camera settings, remembered between launches.
+    val voice: Boolean = false,         // spoken hints
+    val autoCapture: Boolean = true,    // take the photo by itself once the pose is good
+
     // Photo and crop.
     val source: Bitmap? = null,
     val fromCamera: Boolean = false,    // where the current photo came from, for Retake
@@ -59,6 +69,8 @@ data class PhotoUiState(
     // Review and Save choices.
     val ticked: Set<Int> = emptySet(),
     val fourUp: Boolean = false,
+    val printSheet: PrintSheet? = null,                // only while on Save
+    val saving: Boolean = false,
     val saved: Map<String, SavedImage> = emptyMap(),   // what's been saved from the current result, by button
     val savedFrom: CropInput? = null,                  // the framing and edits the saved images were made from
 ) {
@@ -66,6 +78,9 @@ data class PhotoUiState(
     val cropInput get() = if (source != null && crop.frameWidth > 0f) CropInput(source, crop, edits, spec) else null
     val scale get() = cropInput?.scale ?: 1f
     val zoomedOut get() = crop.zoom <= 1.01f
+    /** A white background was asked for but couldn't be made, so the photo shouldn't be saved. */
+    val backgroundFailed get() = edits.whiten && segFailed
+    val canSave get() = result != null && !busy && !backgroundFailed && !saving
     val retakeLabel get() = if (fromCamera) "Retake" else "Choose another"
 
     /** "Check these yourself": the spec's own items plus things the app can't check itself for this photo. */

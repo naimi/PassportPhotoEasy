@@ -28,6 +28,10 @@ import kotlin.math.abs
 /** Something the UI does once, rather than state it shows. */
 sealed interface UiEvent {
     data object PhotoNotOpened : UiEvent
+    data object PhotoNotSaved : UiEvent
+    data object PrintSheetNotSaved : UiEvent
+    data class OpenImage(val uri: Uri) : UiEvent
+    data class ShareImage(val uri: Uri) : UiEvent
 }
 
 /**
@@ -41,7 +45,9 @@ class PhotoViewModel @Inject constructor(
     private val processor: PhotoProcessor,
     @DefaultDispatcher private val dispatcher: CoroutineDispatcher,   // where the image processing runs
 ) : ViewModel() {
-    private val _state = MutableStateFlow(PhotoUiState(spec = settings.loadSpec()))
+    private val _state = MutableStateFlow(
+        PhotoUiState(spec = settings.loadSpec(), voice = settings.voice, autoCapture = settings.autoCapture)
+    )
     val state: StateFlow<PhotoUiState> = _state.asStateFlow()
 
     // Buffered, so an event sent while the screen is being rebuilt is delivered afterwards instead of lost.
@@ -64,6 +70,16 @@ class PhotoViewModel @Inject constructor(
                     cropAndCheck(input)
                 }
             }
+        }
+        // The print sheet is only made, and kept, while the Save step is showing.
+        viewModelScope.launch {
+            state.map { if (it.step == Step.SAVE && it.result != null) Triple(it.result, it.spec, it.fourUp) else null }
+                .distinctUntilChanged().collectLatest { wanted ->
+                    val sheet = wanted?.let { (photo, spec, fourUp) ->
+                        PrintSheet(withContext(dispatcher) { processor.renderPrintSheet(photo, spec, fourUp) }, fourUp)
+                    }
+                    _state.update { it.copy(printSheet = sheet) }
+                }
         }
     }
 
@@ -179,7 +195,55 @@ class PhotoViewModel @Inject constructor(
     fun onEnhanceLevelChanged(level: EnhanceLevel) = _state.update { it.copy(edits = it.edits.copy(level = level)) }
     fun onTickChanged(item: Int, on: Boolean) = _state.update { it.copy(ticked = if (on) it.ticked + item else it.ticked - item) }
     fun onFourUpChanged(on: Boolean) = _state.update { it.copy(fourUp = on) }
-    fun onSaved(key: String, image: SavedImage) = _state.update { it.copy(saved = it.saved + (key to image)) }
+
+    fun onSaveDigital(export: DigitalExport) {
+        val s = state.value
+        val photo = s.result ?: return
+        save(export.label, UiEvent.PhotoNotSaved) {
+            images.savePhoto(photo, export)?.also {
+                // Debug builds only: keep the original, the plain crop and the result for background testing.
+                s.cropInput?.let { made -> images.saveTestCopies(made.source, photo) { processor.plainCrop(made) } }
+            }
+        }
+    }
+
+    fun onSavePrintSheet() {
+        val s = state.value
+        val sheet = s.printSheet ?: return
+        val copies = if (s.spec.widthMm != s.spec.heightMm) copiesPerSheet(s.spec) else if (sheet.fourUp) 4 else 2
+        save(printKey(sheet.fourUp), UiEvent.PrintSheetNotSaved) { images.savePrintSheet(sheet.image, copies) }
+    }
+
+    /** One save at a time. It finishes even if the user leaves the Save step. */
+    private fun save(key: String, failed: UiEvent, write: suspend () -> SavedImage?) {
+        if (!state.value.canSave) return
+        val madeFrom = state.value.savedFrom
+        _state.update { it.copy(saving = true) }
+        viewModelScope.launch {
+            val image = write()
+            _state.update {
+                // Don't mark it as saved if the photo has been changed or replaced meanwhile.
+                val current = it.source != null && it.source === madeFrom?.source && it.savedFrom == madeFrom
+                it.copy(saving = false, saved = if (image != null && current) it.saved + (key to image) else it.saved)
+            }
+            if (image == null) _events.trySend(failed)
+        }
+    }
+
+    fun onOpenImage(uri: Uri) { _events.trySend(UiEvent.OpenImage(uri)) }
+    fun onShareImage(uri: Uri) { _events.trySend(UiEvent.ShareImage(uri)) }
+
+    // ---- Camera settings ----
+
+    fun onVoiceChanged(on: Boolean) {
+        _state.update { it.copy(voice = on) }
+        settings.voice = on
+    }
+
+    fun onAutoCaptureChanged(on: Boolean) {
+        _state.update { it.copy(autoCapture = on) }
+        settings.autoCapture = on
+    }
 
     // ---- Pipeline: automatic framing, then crop and checks ----
 

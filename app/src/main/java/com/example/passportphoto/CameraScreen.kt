@@ -101,19 +101,20 @@ private fun setRotation(file: File, degrees: Int) {
 }
 
 @Composable
-fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit, spec: PhotoSpec = US_PASSPORT) {
+fun CameraScreen(
+    onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit,
+    voice: Boolean, onVoice: (Boolean) -> Unit, auto: Boolean, onAuto: (Boolean) -> Unit, spec: PhotoSpec = US_PASSPORT,
+) {
     val ctx = LocalContext.current
     val owner = ctx as ComponentActivity
     // Back camera first: passport offices recommend having someone else take the photo.
     var front by remember { mutableStateOf(false) }
     var tip by remember { mutableStateOf("Looking for your face…") }
     var good by remember { mutableStateOf(false) }
-    // Spoken hints, for people who can't read the screen (e.g. glasses off for the photo). Remembered between launches.
-    val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
-    var voice by remember { mutableStateOf(prefs.getBoolean("voice", false)) }
+    // `voice`: spoken hints, for people who can't read the screen (e.g. glasses off for the photo).
+    val voiceNow by rememberUpdatedState(voice)               // the countdown keeps running when it's switched
     val speaker = rememberSpeaker()
-    // Auto-capture: once the pose has been good for a moment, count down 3-2-1 and take the photo. Remembered.
-    var auto by remember { mutableStateOf(prefs.getBoolean("auto", true)) }
+    // `auto`: once the pose has been good for a moment, count down 3-2-1 and take the photo.
     var count by remember { mutableStateOf<Int?>(null) }      // countdown number on screen, or null
     var shooting by remember { mutableStateOf(false) }
     // Face detection flickers frame to frame; only treat the pose as lost after it's been bad for 0.6 s.
@@ -180,9 +181,9 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
         if (!auto || !steady || shooting) return@LaunchedEffect
         // About 2.7 s from a good pose to the photo: a short hold, "Hold still", then a quick 3-2-1.
         delay(400)                                   // pose must hold briefly before the countdown starts
-        if (voice) speaker.say("Hold still")
+        if (voiceNow) speaker.say("Hold still")
         delay(600)
-        for (i in 3 downTo 1) { count = i; if (voice) speaker.say("$i"); delay(560) }
+        for (i in 3 downTo 1) { count = i; if (voiceNow) speaker.say("$i"); delay(560) }
         count = null
         shoot()
     }
@@ -232,7 +233,7 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClose) { Icon(Icons.Filled.Close, "Close camera") }
                     Spacer(Modifier.weight(1f))
-                    IconButton({ voice = !voice; prefs.edit().putBoolean("voice", voice).apply(); if (!voice) speaker.say("Voice guidance off") }) {
+                    IconButton({ onVoice(!voice); if (voice) speaker.say("Voice guidance off") }) {
                         Icon(
                             painterResource(if (voice) R.drawable.ic_volume_on else R.drawable.ic_volume_off),
                             if (voice) "Voice guidance on. Tap to turn off." else "Voice guidance off. Tap to turn on.",
@@ -269,7 +270,7 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         FilterChip(
                             selected = auto,
-                            onClick = { auto = !auto; prefs.edit().putBoolean("auto", auto).apply() },
+                            onClick = { onAuto(!auto) },
                             label = { Text(if (auto) "Auto on" else "Auto off") },
                             modifier = Modifier.semantics {
                                 contentDescription = if (auto) "Auto capture on. Tap to turn off." else "Auto capture off. Tap to turn on."
