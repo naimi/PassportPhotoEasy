@@ -1,24 +1,40 @@
 package com.example.passportphoto
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+
+/** Something the UI does once, rather than state it shows. */
+sealed interface UiEvent {
+    data object PhotoNotOpened : UiEvent
+}
 
 /**
  * Owns the state of the photo in progress. The UI reads `state` and reports what happened through the on… functions.
  * Survives the activity being rebuilt (dark-mode switch, font size or language change, folding a foldable).
  */
-class PhotoViewModel(initialSpec: PhotoSpec) : ViewModel() {
-    private val _state = MutableStateFlow(PhotoUiState(spec = initialSpec))
+class PhotoViewModel(private val images: ImageRepository, private val settings: SettingsRepository) : ViewModel() {
+    private val _state = MutableStateFlow(PhotoUiState(spec = settings.loadSpec()))
     val state: StateFlow<PhotoUiState> = _state.asStateFlow()
+
+    // Buffered, so an event sent while the screen is being rebuilt is delivered afterwards instead of lost.
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
 
     // ---- Navigation ----
 
-    fun onSpecSelected(spec: PhotoSpec) = _state.update { it.copy(spec = spec) }
+    /** The chosen document or size is remembered between launches. */
+    fun onSpecSelected(spec: PhotoSpec) {
+        _state.update { it.copy(spec = spec) }
+        settings.saveSpec(spec)
+    }
 
     /**
      * Next was pressed on step `from`. Ignored if the app has already moved on, so a tap that lands just as Adjust
@@ -57,17 +73,23 @@ class PhotoViewModel(initialSpec: PhotoSpec) : ViewModel() {
 
     // ---- Photo and framing ----
 
-    /** A photo was taken or chosen, but hasn't been opened yet. */
-    fun onPhotoPicked(fromCamera: Boolean) = _state.update { it.copy(fromCamera = fromCamera) }
-
-    /** The photo was opened: forget the previous one's results and go to Adjust. */
-    fun onPhotoLoaded(photo: Bitmap, takenAt: Long?) = _state.update {
-        it.copy(
-            source = photo, takenAt = takenAt,
-            result = null, head = null, checks = emptyList(), segFailed = false, ticked = emptySet(), saved = emptyMap(),
-            framing = it.framing.copy(framed = false, autoNext = true),
-            step = Step.ADJUST,
-        ).centered()
+    /** A photo was taken or chosen: open it, forget the previous one's results and go to Adjust. */
+    fun onPhotoPicked(uri: Uri, fromCamera: Boolean) {
+        _state.update { it.copy(fromCamera = fromCamera) }
+        try {
+            val photo = images.decode(uri)
+            val takenAt = if (fromCamera) null else images.photoDate(uri)
+            _state.update {
+                it.copy(
+                    source = photo, takenAt = takenAt,
+                    result = null, head = null, checks = emptyList(), segFailed = false, ticked = emptySet(), saved = emptyMap(),
+                    framing = it.framing.copy(framed = false, autoNext = true),
+                    step = Step.ADJUST,
+                ).centered()
+            }
+        } catch (e: Exception) {
+            _events.trySend(UiEvent.PhotoNotOpened)
+        }
     }
 
     fun onFrameMeasured(width: Float) = _state.update {

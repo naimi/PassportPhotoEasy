@@ -74,29 +74,21 @@ import kotlin.math.roundToInt
 @Composable
 fun App() {
     val ctx = LocalContext.current
-    // Chosen document, remembered between launches.
-    val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     // Photo, crop, analysis and step all live in the ViewModel, so they survive the activity being rebuilt.
-    val vm: PhotoViewModel = viewModel {
-        // Earlier versions stored these older names.
-        val saved = when (val n = prefs.getString("spec", null)) { "US passport" -> US_PASSPORT.name; "Indian passport (abroad)" -> INDIA_PASSPORT_ABROAD.name; else -> n }
-        PhotoViewModel(SPECS.firstOrNull { it.name == saved } ?: SPECS.first())
-    }
+    val vm: PhotoViewModel = viewModel { PhotoViewModel(AndroidImageRepository(ctx), PrefsSettingsRepository(ctx)) }
     // A snapshot for drawing. Callbacks and effects that need the value right now read vm.state.value instead.
     val state by vm.state.collectAsStateWithLifecycle()
     val spec = state.spec
 
-    fun load(uri: Uri, fromCamera: Boolean) {
-        vm.onPhotoPicked(fromCamera)
-        try {
-            val photo = decode(ctx, uri)
-            vm.onPhotoLoaded(photo, if (fromCamera) null else photoDate(ctx, uri))
-        } catch (e: Exception) {
-            Toast.makeText(ctx, "That photo couldn’t be opened. Choose a JPEG or PNG.", Toast.LENGTH_LONG).show()
+    LaunchedEffect(vm) {
+        vm.events.collect { event ->
+            when (event) {
+                UiEvent.PhotoNotOpened -> Toast.makeText(ctx, "That photo couldn’t be opened. Choose a JPEG or PNG.", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) load(u, fromCamera = false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.onPhotoPicked(u, fromCamera = false) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.onCameraOpened() else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
     }
@@ -182,14 +174,13 @@ fun App() {
 
     when (state.step) {
         Step.CHOOSE -> ChooseScreen(
-            spec, onSelect = { vm.onSpecSelected(it); prefs.edit().putString("spec", it.name).apply() },
-            onNext = { vm.onNext(Step.CHOOSE) },
+            spec, onSelect = vm::onSpecSelected, onNext = { vm.onNext(Step.CHOOSE) },
         )
         Step.START -> StartScreen(
             spec, takePhoto, choosePhoto, onGuide = { vm.onGuideOpened(spec.guide.first().id) }, onBack = vm::onBack,
         )
         Step.CAMERA -> CameraScreen(
-            onPhoto = { load(it, fromCamera = true) }, onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) }, spec = CAPTURE_FRAMING,
+            onPhoto = { vm.onPhotoPicked(it, fromCamera = true) }, onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) }, spec = CAPTURE_FRAMING,
         )
         Step.ADJUST -> state.source?.let { photo ->
             AdjustScreen(
