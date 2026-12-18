@@ -26,8 +26,10 @@ import kotlin.math.roundToInt
  * Output: tests/out/<name>_{selfie,subject_plain}.jpg and <name>_compare.jpg
  *         (before | selfie+cleanup | subject plain), plus timings in logcat (tag BgBatch).
  *
- * Run:    ./gradlew :app:connectedDebugAndroidTest
- *           -Pandroid.testInstrumentationRunnerArguments.class=com.example.passportphoto.BackgroundBatchTest
+ * Run:    ./gradlew :app:installDebug :app:installDebugAndroidTest
+ *          adb shell am instrument -w -e class com.example.passportphoto.BackgroundBatchTest \
+ *            com.example.passportphoto.test/androidx.test.runner.AndroidJUnitRunner
+ *          Not connectedDebugAndroidTest: it can uninstall the app afterwards, which deletes the photos in tests/.
  */
 @RunWith(AndroidJUnit4::class)
 class BackgroundBatchTest {

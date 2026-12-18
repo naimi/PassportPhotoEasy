@@ -32,8 +32,28 @@ ready to upload or print.
 - **ML Kit** face detection (landmarks, head angles, eyes open, smile) and subject segmentation for the white background
 - Custom image processing for the enhancement: brightness map with mirror-based side-light correction, grain
   reduction that adapts to the measured noise, unsharp mask
+- **MVVM** with one-way data flow: ViewModel, StateFlow and coroutines, with **Hilt** for dependency injection
 - **Robolectric** unit tests that render the drawings and screens and check the image processing, plus on-device
   instrumented tests
+
+## Architecture
+
+State flows down and events flow up:
+
+```
+Screens  ──events──▶  PhotoViewModel  ──▶  PhotoProcessor      face detection, crop, edits, checks, print sheet
+   ▲                        │         ──▶  ImageRepository     open photos, save to the gallery
+   └──── PhotoUiState ──────┘         ──▶  SettingsRepository  chosen document, camera settings
+```
+
+- **`PhotoUiState`** is one immutable object with everything the screens show. Only the ViewModel makes new versions.
+- **`PhotoViewModel`** exposes it as a `StateFlow` and takes events such as `onPhotoPicked` and `onWhitenChanged`. It
+  also runs the pipeline: automatic framing for each new photo, then a crop and checks 300 ms after the last change. A
+  new change cancels work in progress.
+- **`App()`** is the only composable that sees the ViewModel. It passes state and lambdas to the screens, and handles
+  one-off `UiEvent`s: messages, Open and Share. Permission, photo picker and CameraX code stays in the UI.
+- **`PhotoProcessor`, `ImageRepository` and `SettingsRepository`** are interfaces bound in `AppModule`. The ViewModel
+  holds no `Context`, and unit tests swap in fakes and virtual time.
 
 ## Build and run
 

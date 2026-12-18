@@ -13,10 +13,12 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Measures "Improve light and color" on real photos on the phone. Numbers only, in logcat (tag Enhance); writes no images.
+ * Measures "Enhance photo" on real photos on the phone. Numbers only, in logcat (tag Enhance); writes no images.
  * Input: the app's crops in <app external files>/tests/out-app/<name>_before.jpg (saved by "Save photo" in debug builds).
- * Run:   ./gradlew :app:connectedDebugAndroidTest
- *          -Pandroid.testInstrumentationRunnerArguments.class=com.example.passportphoto.EnhanceDeviceTest
+ * Run:   ./gradlew :app:installDebug :app:installDebugAndroidTest
+ *          adb shell am instrument -w -e class com.example.passportphoto.EnhanceDeviceTest \
+ *            com.example.passportphoto.test/androidx.test.runner.AndroidJUnitRunner
+ *          Not connectedDebugAndroidTest: it can uninstall the app afterwards, which deletes the photos in tests/.
  */
 @RunWith(AndroidJUnit4::class)
 class EnhanceDeviceTest {
