@@ -148,7 +148,6 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
     val view = remember {
         PreviewView(ctx).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE   // TextureView: the default SurfaceView can't be flipped
         }
     }
 
@@ -244,8 +243,9 @@ fun CameraScreen(onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Box(Modifier.fillMaxWidth().aspectRatio(spec.aspect).clipToBounds()) {
-                        // PreviewView mirrors the front camera. Flip it back so the preview matches the saved photo.
-                        AndroidView({ view }, Modifier.fillMaxSize(), update = { it.scaleX = if (front) -1f else 1f })
+                        // The front camera preview is mirrored, like a mirror, so moving your head moves it the same way on
+                        // screen. The saved photo isn't mirrored, as passport photos need.
+                        AndroidView({ view }, Modifier.fillMaxSize())
                         Canvas(Modifier.fillMaxSize()) { drawFramingGuide(spec, good) }
                         count?.let { n ->
                             Text(

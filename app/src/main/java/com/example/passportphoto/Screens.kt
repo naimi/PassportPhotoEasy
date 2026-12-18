@@ -64,6 +64,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -170,7 +171,7 @@ fun App() {
         if (b != null && frame > 0) {
             delay(300)
             busy = true
-            val fc = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, frameH, whiten, if (enhance) vm.enhanceLevel else null) }
+            val fc = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, frameH, whiten, if (enhance) vm.enhanceLevel else null, straighten = enhance) }
             val c = fc.bitmap
             segFailed = fc.segMsg != null; vm.segMsg = fc.segMsg; result = c
             // The effect also re-runs when the screen is rebuilt (rotation, theme change, coming back to the app);
@@ -180,7 +181,7 @@ fun App() {
             val m = withContext(Dispatchers.Default) { measureHead(c) }
             head = m
             // Lighting checks look at the crop before any background or light change.
-            val plain = if (!whiten && !enhance) c else withContext(Dispatchers.Default) {
+            val plain = if (!whiten && !enhance && fc.turned == 0f) c else withContext(Dispatchers.Default) {
                 capSize(cropFrame(b, off, s, frame, frameH))
             }
             // So does the cheek comparison: measured on the edited photo, brightening could hide side lighting.
@@ -194,7 +195,16 @@ fun App() {
             val evened = evened0 && base.any { it.title.startsWith(SIDE_LIGHT) }
             val all = base +
                 // Never call an edited photo simply "ready".
-                (if (enhance && !evened) listOf(Check(Status.CHECK, "Light and color were adjusted", "Edited photos may be rejected. Turn off “Improve light and color” to be safe.")) else emptyList())
+                // One note for the edit; it says so when the photo was also turned to level the eyes.
+                (if (enhance && (!evened || fc.turned != 0f)) {
+                    val deg = "%.0f".format(abs(fc.turned).coerceAtLeast(1f))
+                    val title = when {
+                        fc.turned == 0f -> "Photo was enhanced"
+                        evened -> "Turned $deg° to level your eyes"
+                        else -> "Photo was enhanced and turned $deg° to level your eyes"
+                    }
+                    listOf(Check(Status.CHECK, title, "Edited photos may be rejected. Turn off “Enhance photo” to be safe."))
+                } else emptyList())
             checks = all.map { ch ->
                 if (evened && ch.title.startsWith(SIDE_LIGHT)) Check(Status.CHECK, "Side lighting was evened out",
                     "The original photo had uneven light, and edited photos may be rejected. Retaking while facing a window is safest.")
@@ -550,7 +560,7 @@ fun ReviewScreen(
                 Text("Optional edits", style = MaterialTheme.typography.titleSmall)
                 Text("Offices may reject edited photos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 EditSwitch("White background", whiten, onWhiten) { note = "White background" to spec.whiteBgNote }
-                EditSwitch("Improve light and color", enhance, onEnhance) { note = "Improve light and color" to ENHANCE_NOTE }
+                EditSwitch("Enhance photo", enhance, onEnhance) { note = "Enhance photo" to ENHANCE_NOTE }
                 if (enhance) Row(
                     Modifier.padding(start = 64.dp, bottom = 8.dp).selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -615,7 +625,8 @@ fun ReviewScreen(
     }
 }
 
-private const val ENHANCE_NOTE = "Corrects brightness and color, lightens shadows on the face, and tones down shine. " +
+private const val ENHANCE_NOTE = "Corrects brightness and color, lightens shadows on the face, tones down shine, " +
+    "reduces camera grain and sharpens slightly. If your head is a little tilted, it turns the photo (up to 15°) so your eyes are level. " +
     "It doesn’t smooth skin or change your features. " +
     "Many offices, including the US State Department, reject photos changed with software. Retaking the photo in better light is the safest choice."
 

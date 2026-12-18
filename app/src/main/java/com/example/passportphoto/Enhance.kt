@@ -7,9 +7,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-// Optional "Improve light and color". It fixes the conditions the photo was taken in, never the person:
-// brightness and colour cast for the whole photo, plus shadows and shine on the face. No smoothing, reshaping or
-// retouching. Skin tone is never pushed towards a target: the face is only evened out towards its own brighter side.
+// Optional "Enhance photo". It fixes the conditions the photo was taken in, never the person:
+// brightness and colour cast for the whole photo, shadows and shine on the face, camera grain, and slight softness.
+// No skin smoothing, reshaping or retouching: grain is removed only up to the grain level measured in this photo, so
+// real texture (pores, stubble, wrinkles) is larger than what gets removed and stays. Skin tone is never pushed towards
+// a target: the face is only evened out towards its own brighter side.
 
 enum class EnhanceLevel(val label: String, val amount: Float) {
     LIGHT("Light", 0.5f), MEDIUM("Medium", 0.8f), STRONG("Strong", 1f)
@@ -25,6 +27,10 @@ fun enhancePixels(c: Bitmap, level: EnhanceLevel, face: Rect?): Enhanced {
     val a = level.amount
     val w = c.width; val h = c.height
     val px = IntArray(w * h); c.getPixels(px, 0, w, 0, 0, w, h)
+
+    // 0. Camera grain, before anything brightens it. Measured on this photo; a clean photo is left as it is.
+    val noise = estimateNoise(px, w, h)
+    reduceNoise(px, w, h, noise, a)
 
     // 1. Whole photo: brightness from the highlights, colour from the near-grey wall (see globalCorrection).
     val (gain, kr, kg, kb) = globalCorrection(c)
@@ -111,12 +117,101 @@ fun enhancePixels(c: Bitmap, level: EnhanceLevel, face: Rect?): Enhanced {
         val k = yc / y
         px[i] = pack(AColor.red(p) * k, AColor.green(p) * k, AColor.blue(p) * k)
     }
+    // 5. Slight sharpening, last. Grain-sized differences are skipped so leftover grain isn't sharpened.
+    sharpen(px, w, h, noise, a)
     return Enhanced(Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888), lifted)
 }
 
 /**
+ * Standard deviation of the photo's grain in brightness levels (0–255), from the median response of a filter that
+ * ignores smooth shading (Immerkær's mask). The median keeps edges and texture from counting as grain.
+ */
+internal fun estimateNoise(px: IntArray, w: Int, h: Int): Float {
+    if (w < 3 || h < 3) return 0f
+    val step = max(1, (w.toLong() * h / 200_000L).toInt().let { kotlin.math.sqrt(it.toDouble()).toInt() })
+    val r = ArrayList<Float>()
+    var y = 1
+    while (y < h - 1) {
+        var x = 1
+        while (x < w - 1) {
+            fun l(dx: Int, dy: Int) = lum(px[(y + dy) * w + x + dx])
+            // Skip near-white and near-black spots: clipping there hides the grain (a blown-out wall, for example).
+            val c0 = l(0, 0); if (c0 > 245f || c0 < 10f) { x += step; continue }
+            val v = (l(-1, -1) + l(1, -1) + l(-1, 1) + l(1, 1)) - 2f * (l(0, -1) + l(-1, 0) + l(1, 0) + l(0, 1)) + 4f * l(0, 0)
+            r += kotlin.math.abs(v)
+            x += step
+        }
+        y += step
+    }
+    if (r.size < 100) return 0f
+    r.sort()
+    return r[r.size / 2] / (0.6745f * 6f)   // the mask's weights square-sum to 36, so grain shows up 6× as strong
+}
+
+/**
+ * Grain reduction that keeps detail: each pixel is averaged only with the neighbours (5 × 5) whose brightness is within
+ * the grain range of its own, so anything that stands out from the grain, like an edge, an eyelash or a freckle, isn't
+ * blurred. Colour speckle is averaged a little more widely, since it carries no detail. Nothing happens when the photo
+ * has almost no grain.
+ */
+internal fun reduceNoise(px: IntArray, w: Int, h: Int, noise: Float, a: Float) {
+    // Grain under about 1.5 levels isn't visible (clean phone photos measure about 1), so fade in from there.
+    val a = a * smooth(1.5f, 3f, noise)
+    if (a <= 0f || w < 5 || h < 5) return
+    val tl = 2.5f * noise; val tc = 5f * noise
+    val ys = FloatArray(w * h) { lum(px[it]) }
+    val out = IntArray(px.size)
+    for (y in 0 until h) for (x in 0 until w) {
+        val i = y * w + x; val p = px[i]; val y0 = ys[i]
+        var sy = 0f; var ny = 0; var scb = 0f; var scr = 0f; var nc = 0
+        for (dy in -2..2) {
+            val yy = y + dy; if (yy < 0 || yy >= h) continue
+            for (dx in -2..2) {
+                val xx = x + dx; if (xx < 0 || xx >= w) continue
+                val j = yy * w + xx; val d = kotlin.math.abs(ys[j] - y0)
+                if (d <= tl) { sy += ys[j]; ny++ }
+                if (d <= tc) { val q = px[j]; scb += AColor.blue(q) - ys[j]; scr += AColor.red(q) - ys[j]; nc++ }
+            }
+        }
+        val yN = y0 + a * (sy / ny - y0)
+        val cb0 = AColor.blue(p) - y0; val cr0 = AColor.red(p) - y0
+        val cb = cb0 + a * (scb / nc - cb0); val cr = cr0 + a * (scr / nc - cr0)
+        // Back to RGB with the same luma weights: green is whatever keeps the brightness at yN.
+        val r = yN + cr; val b = yN + cb
+        val g = (yN - 0.2126f * r - 0.0722f * b) / 0.7152f
+        out[i] = AColor.rgb(r.roundToInt().coerceIn(0, 255), g.roundToInt().coerceIn(0, 255), b.roundToInt().coerceIn(0, 255))
+    }
+    out.copyInto(px)
+}
+
+/**
+ * Unsharp mask on brightness with a small radius. Differences up to the grain level are left out, and each change is
+ * capped so dark/light edges don't get halos.
+ */
+internal fun sharpen(px: IntArray, w: Int, h: Int, noise: Float, a: Float) {
+    if (w < 3 || h < 3) return
+    val amount = 0.7f * a; val skip = 1.5f * noise + 1f; val cap = 14f
+    val ys = FloatArray(w * h) { lum(px[it]) }
+    val tmp = FloatArray(w * h)
+    for (y in 0 until h) for (x in 0 until w) {            // 1-2-1 blur, across then down
+        val l = ys[y * w + max(0, x - 1)]; val r = ys[y * w + min(w - 1, x + 1)]
+        tmp[y * w + x] = (l + 2f * ys[y * w + x] + r) / 4f
+    }
+    for (y in 0 until h) for (x in 0 until w) {
+        val i = y * w + x
+        val blur = (tmp[max(0, y - 1) * w + x] + 2f * tmp[i] + tmp[min(h - 1, y + 1) * w + x]) / 4f
+        val d = ys[i] - blur
+        val e = kotlin.math.sign(d) * max(0f, kotlin.math.abs(d) - skip)
+        if (e == 0f) continue
+        val add = (amount * e).coerceIn(-cap, cap)
+        val p = px[i]
+        px[i] = pack(AColor.red(p) + add, AColor.green(p) + add, AColor.blue(p) + add)
+    }
+}
+
+/**
  * Brightness gain and per-channel colour gains for the whole photo. Brightness comes from the highlights (98th
- * percentile to 250, at most 45% brighter) and colour from the near-grey pixels along the top and sides, which should
+ * percentile to 250, at most 15% brighter, or 45% for an underexposed photo) and colour from the near-grey pixels along the top and sides, which should
  * be neutral (at most 12% per channel). Neither looks at the face.
  */
 private fun globalCorrection(c: Bitmap): FloatArray {
@@ -124,7 +219,11 @@ private fun globalCorrection(c: Bitmap): FloatArray {
     val t = Bitmap.createScaledBitmap(c, n, n, true)
     val px = IntArray(n * n); t.getPixels(px, 0, n, 0, 0, n, n)
     val bright = FloatArray(n * n) { lum(px[it]) }.sortedArray()[(n * n * 0.98f).toInt()]
-    val gain = (250f / max(1f, bright)).coerceIn(1f, 1.45f)
+    // Brighten at most 15%, enough for a slightly dim photo without washing out the face. Only when the whole photo is
+    // clearly underexposed (even its brightest parts are dark) does the limit rise, up to 45%. Turning a grey wall white
+    // is the White background option's job, not this one's.
+    val cap = 1.15f + 0.30f * (1f - smooth(160f, 200f, bright))
+    val gain = (250f / max(1f, bright)).coerceIn(1f, cap)
     var r = 0f; var g = 0f; var b = 0f; var count = 0; var total = 0
     for (y in 0 until n) for (x in 0 until n) if (y < n * 0.12 || x < n * 0.08 || x > n * 0.92) {
         total++

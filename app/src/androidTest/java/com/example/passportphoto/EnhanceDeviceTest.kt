@@ -45,7 +45,8 @@ class EnhanceDeviceTest {
             val corner = Rect(0, 0, c.width / 10, c.height / 10)
             val side0 = cheekDiff(c, face0) ?: continue
             val skin0 = mean(c, inner); val bg0 = mean(c, corner)
-            val sb = StringBuilder("#$i side ${pct(side0)}")
+            val px0 = IntArray(c.width * c.height).also { c.getPixels(it, 0, c.width, 0, 0, c.width, c.height) }
+            val sb = StringBuilder("#$i ${c.width}px grain ${"%.1f".format(estimateNoise(px0, c.width, c.height))} side ${pct(side0)}")
             for (lv in EnhanceLevel.entries) {
                 val t0 = System.nanoTime()
                 val e = enhancePhoto(c, lv)
