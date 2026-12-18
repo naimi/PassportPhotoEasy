@@ -78,3 +78,5 @@ Requires Android 10 (API 29) or later.
 
 The screenshots above are rendered by `ScreenshotTest`; to refresh them, run the unit tests and copy the files from
 `app/build/screenshots` to `docs/screenshots`.
+
+The person in the example photo is AI-generated, not a real person.

@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Renders the screens that show only the app's own drawings (no camera, no real faces) at Pixel 7 size, for the
+ * Renders the screens that need no camera and show no real faces (the example photo is AI-generated) at Pixel 7 size, for the
  * README. Writes PNG files to app/build/screenshots; copy them to docs/screenshots to update the README.
  */
 @RunWith(RobolectricTestRunner::class)

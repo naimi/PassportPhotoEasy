@@ -39,10 +39,12 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -61,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.passportphoto.R
 import com.example.passportphoto.data.SavedImage
 import com.example.passportphoto.data.openImage
 import com.example.passportphoto.data.shareImage
@@ -242,8 +245,9 @@ fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGui
         }
         val tm = rememberTextMeasurer()
         val ink = MaterialTheme.colorScheme.onSurface
+        val example = ImageBitmap.imageResource(R.drawable.example_photo)
         Card(Modifier.fillMaxWidth()) {
-            Canvas(Modifier.fillMaxWidth().padding(12.dp).aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
+            Canvas(Modifier.fillMaxWidth().padding(12.dp).aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec, example) }
         }
         Text(spec.summary, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
@@ -642,6 +646,7 @@ fun GuidelinesScreen(spec: PhotoSpec, sectionId: String, onBack: () -> Unit) {
     LaunchedEffect(sectionId) { starts[sectionId]?.let { state.scrollToItem(it) } }
     val tm = rememberTextMeasurer()
     val ink = MaterialTheme.colorScheme.onSurface
+    val example = ImageBitmap.imageResource(R.drawable.example_photo)
     val speaker = rememberSpeaker()
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -667,7 +672,7 @@ fun GuidelinesScreen(spec: PhotoSpec, sectionId: String, onBack: () -> Unit) {
                     }
                 }
                 if (sec.showDiagram) item {
-                    Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec) }
+                    Canvas(Modifier.fillMaxWidth().aspectRatio(1.3f)) { drawExampleDiagram(tm, ink, spec, example) }
                 }
                 sec.cards.chunked(2).forEach { row ->
                     item {

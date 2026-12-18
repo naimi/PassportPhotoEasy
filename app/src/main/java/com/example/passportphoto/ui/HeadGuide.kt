@@ -5,6 +5,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -19,12 +21,14 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.passportphoto.model.Look
 import com.example.passportphoto.model.PhotoSpec
 import com.example.passportphoto.model.US_PASSPORT
 import com.example.passportphoto.processing.Status
+import kotlin.math.roundToInt
 
 object Guide {
     val headColor = Color(0xFFFFC53D)
@@ -333,9 +337,25 @@ fun DrawScope.drawExamplePerson(spec: PhotoSpec, look: Look = Look()) {
     }
 }
 
-/** Example diagram: the person in the photo (in the size's shape), dashed lines at the top of the hair and the chin,
+/**
+ * R.drawable.example_photo: an AI-generated person, not a real one, on a white background. These are the top of the hair,
+ * the chin and the middle of the face, as fractions of the image (from measureHead); measure again if the image changes.
+ */
+private object ExamplePhoto { const val TOP = 0.0415f; const val CHIN = 0.6126f; const val CENTER_X = 0.501f }
+
+/** The example photo, scaled and placed so the hair and chin land where `spec` wants them. */
+private fun DrawScope.drawExamplePhoto(photo: ImageBitmap, spec: PhotoSpec) = clipRect {
+    drawRect(Color.White)
+    val k = (spec.chin - spec.ovalTop) * size.height / ((ExamplePhoto.CHIN - ExamplePhoto.TOP) * photo.height)
+    val w = photo.width * k; val h = photo.height * k
+    translate(size.width / 2f - ExamplePhoto.CENTER_X * w, spec.chin * size.height - ExamplePhoto.CHIN * h) {
+        drawImage(photo, dstSize = IntSize(w.roundToInt(), h.roundToInt()), filterQuality = FilterQuality.Medium)
+    }
+}
+
+/** Example diagram: the example photo (in the size's shape), dashed lines at the top of the hair and the chin,
  *  a head-height bracket on the left, and dimension lines. `ink` is the theme text colour. */
-fun DrawScope.drawExampleDiagram(tm: TextMeasurer, ink: Color, spec: PhotoSpec) {
+fun DrawScope.drawExampleDiagram(tm: TextMeasurer, ink: Color, spec: PhotoSpec, photo: ImageBitmap) {
     val w = size.width
     val style = TextStyle(color = ink, fontSize = 13.sp)
     val dim = tm.measure(spec.sizeLabel, style)                          // width label
@@ -350,8 +370,8 @@ fun DrawScope.drawExampleDiagram(tm: TextMeasurer, ink: Color, spec: PhotoSpec) 
     val dash = PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
 
     inset(left, top, w - right, size.height - bottom) {
-        drawExamplePerson(spec)
-        drawFramingGuide(spec, ok = true)
+        drawExamplePhoto(photo, spec)
+        clipRect { drawFramingGuide(spec, ok = true) }   // its shoulders are wider than the narrow sizes
     }
     drawRect(ink, Offset(left, top), Size(photoW, photoH), style = Stroke(thin))
 
