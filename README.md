@@ -55,6 +55,16 @@ Screens  ──events──▶  PhotoViewModel  ──▶  PhotoProcessor      f
 - **`PhotoProcessor`, `ImageRepository` and `SettingsRepository`** are interfaces bound in `AppModule`. The ViewModel
   holds no `Context`, and unit tests swap in fakes and virtual time.
 
+Code is grouped by layer, under `app/src/main/java/com/example/passportphoto`:
+
+| Folder | What's in it |
+| --- | --- |
+| `ui` | Screens, theme, drawings, `PhotoViewModel` and `PhotoUiState` |
+| `processing` | Framing, head measurement, checks, background, enhancement and print sheets |
+| `data` | Repositories and image files |
+| `model` | Document rules and guidelines (`PhotoSpec`), and `HeadMeasure` |
+| `di` | Hilt bindings |
+
 ## Build and run
 
 Open the project in Android Studio and run the `app` configuration, or from a terminal:
