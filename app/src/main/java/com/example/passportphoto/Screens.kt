@@ -58,17 +58,17 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-enum class Step { CHOOSE, START, CAMERA, ADJUST, REVIEW, SAVE }
 
 /** The whole app: Start → (Camera) → Adjust → Review → Save, with the guidelines screen on top of any step. */
 @Composable
@@ -76,121 +76,78 @@ fun App() {
     val ctx = LocalContext.current
     // Chosen document, remembered between launches.
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
-    var spec by remember {
+    // Photo, crop, analysis and step all live in the ViewModel, so they survive the activity being rebuilt.
+    val vm: PhotoViewModel = viewModel {
         // Earlier versions stored these older names.
         val saved = when (val n = prefs.getString("spec", null)) { "US passport" -> US_PASSPORT.name; "Indian passport (abroad)" -> INDIA_PASSPORT_ABROAD.name; else -> n }
-        mutableStateOf(SPECS.firstOrNull { it.name == saved } ?: SPECS.first())
+        PhotoViewModel(SPECS.firstOrNull { it.name == saved } ?: SPECS.first())
     }
-    // Photo, crop, analysis and step all live in PhotoState, so they survive the activity being rebuilt.
-    val vm: PhotoState = viewModel()
-    var step by vm::step
-    var guide by vm::guide
-    var bmp by vm::bmp
-    var zoom by vm::zoom
-    var off by vm::off
-    var frame by vm::frame
-    var needsCenter by vm::needsCenter
-    var whiten by vm::whiten
-    var enhance by vm::enhance
-    var result by vm::result
-    var segFailed by vm::segFailed
-    var head by vm::head
-    var checks by vm::checks
-    var busy by vm::busy
-    var fromCamera by vm::fromCamera
-    var takenAt by vm::takenAt
-    val ticked = vm.ticked
+    // A snapshot for drawing. Callbacks and effects that need the value right now read vm.state.value instead.
+    val state by vm.state.collectAsStateWithLifecycle()
+    val spec = state.spec
 
-    // The crop frame is `frame` wide (measured on screen) and frameH tall, in the chosen size's shape.
-    // Read at the moment it's needed: callbacks like onFrame run before the next recomposition, so a value captured
-    // earlier can be stale (it was 0 right after install, which pushed the photo half a frame up).
-    fun frameHNow() = if (frame > 0f) frame / spec.aspect else 0f
-    val frameH = frameHNow()
-    fun center() {
-        val b = bmp ?: return
-        if (frame <= 0f) { needsCenter = true; return }
-        val fh = frameHNow()
-        val s = coverScale(b, frame, fh)
-        zoom = 1f
-        off = clampOff(Offset((frame - b.width * s) / 2, (fh - b.height * s) / 2), s, b, frame, fh)
-        needsCenter = false
-    }
-    fun load(uri: Uri) {
+    fun load(uri: Uri, fromCamera: Boolean) {
+        vm.onPhotoPicked(fromCamera)
         try {
-            bmp = decode(ctx, uri)
-            takenAt = if (fromCamera) null else photoDate(ctx, uri)
-            result = null; head = null; checks = emptyList(); segFailed = false; ticked.clear()
-            vm.framed = false; vm.autoNext = true; vm.saved.clear()
-            center()
-            step = Step.ADJUST
+            val photo = decode(ctx, uri)
+            vm.onPhotoLoaded(photo, if (fromCamera) null else photoDate(ctx, uri))
         } catch (e: Exception) {
             Toast.makeText(ctx, "That photo couldn’t be opened. Choose a JPEG or PNG.", Toast.LENGTH_LONG).show()
         }
     }
-    fun startOver() { bmp = null; result = null; head = null; checks = emptyList(); whiten = false; enhance = false; step = Step.START }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { fromCamera = false; load(u) } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) load(u, fromCamera = false) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) step = Step.CAMERA else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
+        if (ok) vm.onCameraOpened() else Toast.makeText(ctx, "Camera permission is needed to take a photo.", Toast.LENGTH_LONG).show()
     }
     val takePhoto = {
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) step = Step.CAMERA
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) vm.onCameraOpened()
         else perm.launch(Manifest.permission.CAMERA)
     }
     val choosePhoto = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
-    val b = bmp
-    val s = if (b != null && frame > 0) coverScale(b, frame, frameH) * zoom else 1f
+    val retake = { if (vm.state.value.fromCamera) takePhoto() else choosePhoto() }
 
     // Automatic framing: find the head in the whole photo, then zoom and move so it has the chosen size's head size
     // and the chin sits on its chin line. Runs for each new photo and when the size changes. The user can still
     // drag and pinch afterwards. If the head is already too big for the size, it stays at the closest fit (zoom 1).
     var fullMeasure by remember { mutableStateOf<Pair<Bitmap, HeadMeasure?>?>(null) }
-    LaunchedEffect(bmp, spec) {
-        val img = bmp ?: return@LaunchedEffect
-        center()
+    LaunchedEffect(state.source, spec) {
+        val img = state.source ?: return@LaunchedEffect
+        vm.onFramingStarted()
         val m = fullMeasure?.takeIf { it.first === img }?.second
             ?: withContext(Dispatchers.Default) { measureHead(img) }.also { fullMeasure = img to it }
         if (m == null) return@LaunchedEffect
-        snapshotFlow { frame }.first { it > 0f }
-        val fw = frame; val fh = frameHNow()
-        val base = coverScale(img, fw, fh)
-        val target = (spec.headMin + spec.headMax) / 2f * fh          // head height on screen we want
-        val z = (target / (m.head * img.height) / base).coerceIn(1f, 4f)
-        val sEff = base * z
-        zoom = z
-        off = clampOff(
-            Offset(fw / 2f - m.centerX * img.width * sEff, spec.chin * fh - m.chin * img.height * sEff),
-            sEff, img, fw, fh,
-        )
-        vm.framed = true
+        vm.state.map { it.crop.frameWidth }.first { it > 0f }
+        vm.onHeadFound(m)
     }
 
     // Re-crop and re-check shortly after the user stops moving the photo.
-    LaunchedEffect(b, zoom, off, frame, whiten, enhance, vm.enhanceLevel, spec) {
-        if (b != null && frame > 0) {
+    val input = state.cropInput
+    LaunchedEffect(input) {
+        if (input != null) {
+            val (b, crop, edits) = input
+            val (whiten, enhance, level) = edits
+            val off = crop.offset; val s = input.scale; val frame = crop.frameWidth; val frameH = input.frameHeight
             delay(300)
-            busy = true
-            val fc = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, frameH, whiten, if (enhance) vm.enhanceLevel else null, straighten = enhance) }
+            vm.onAnalysisStarted()
+            val fc = withContext(Dispatchers.Default) { finalCrop(b, off, s, frame, frameH, whiten, if (enhance) level else null, straighten = enhance) }
             val c = fc.bitmap
-            segFailed = fc.segMsg != null; vm.segMsg = fc.segMsg; result = c
-            // The effect also re-runs when the screen is rebuilt (rotation, theme change, coming back to the app);
-            // only forget what was saved if the photo itself changed.
-            val made = listOf(b, zoom, off, frame, whiten, enhance, vm.enhanceLevel, spec.name)
-            if (made != vm.savedFrom) { vm.saved.clear(); vm.savedFrom = made }
+            vm.onCropReady(input, fc)
             val m = withContext(Dispatchers.Default) { measureHead(c) }
-            head = m
+            vm.onHeadMeasured(m)
             // Lighting checks look at the crop before any background or light change.
             val plain = if (!whiten && !enhance && fc.turned == 0f) c else withContext(Dispatchers.Default) {
                 capSize(cropFrame(b, off, s, frame, frameH))
             }
             // So does the cheek comparison: measured on the edited photo, brightening could hide side lighting.
             val cheeks = (if (plain === c) m else withContext(Dispatchers.Default) { measureHead(plain) })?.cheekDiff
-            vm.original = if (plain === c) null else plain
+            vm.onOriginalReady(if (plain === c) null else plain)
             // Light correction that actually evened out side lighting (measured on the result) turns the original's
             // side-lighting warning into a note that the photo was edited. Otherwise the original's result stands.
             val evened0 = enhance && fc.shadowsLifted && (m?.cheekDiff ?: 1f) < 0.15f
-            val base = headChecks(m, spec, zoom <= 1.01f, off.y >= -1f) + poseChecks(m, spec) + photoChecks(spec, m, plain, fromCamera, takenAt) + withContext(Dispatchers.Default) { analyze(c, plain, cheeks) }
+            val photo = vm.state.value
+            val base = headChecks(m, spec, crop.zoom <= 1.01f, off.y >= -1f) + poseChecks(m, spec) + photoChecks(spec, m, plain, photo.fromCamera, photo.takenAt) + withContext(Dispatchers.Default) { analyze(c, plain, cheeks) }
             // Only counts if the original photo actually had a side-lighting warning to replace.
             val evened = evened0 && base.any { it.title.startsWith(SIDE_LIGHT) }
             val all = base +
@@ -205,84 +162,61 @@ fun App() {
                     }
                     listOf(Check(Status.CHECK, title, "Edited photos may be rejected. Turn off “Enhance photo” to be safe."))
                 } else emptyList())
-            checks = all.map { ch ->
+            vm.onChecksReady(all.map { ch ->
                 if (evened && ch.title.startsWith(SIDE_LIGHT)) Check(Status.CHECK, "Side lighting was evened out",
                     "The original photo had uneven light, and edited photos may be rejected. Retaking while facing a window is safest.")
                 else ch
-            }
-            busy = false
+            })
         }
     }
 
-    // A new photo whose automatic framing passes skips Adjust. Otherwise Adjust stays open for the user to fix it.
-    LaunchedEffect(vm.autoNext, vm.framed, busy, head, step, guide) {
-        if (vm.autoNext && vm.framed && !busy && step == Step.ADJUST && guide == null &&
-            head != null && headChecks(head, spec).all { it.status == Status.PASS }
-        ) { vm.autoNext = false; step = Step.REVIEW }
-    }
+    // Skip Adjust when a new photo's automatic framing passes (see advanceIfFramed).
+    LaunchedEffect(state.framing, state.busy, state.head, state.step, state.guide) { vm.advanceIfFramed() }
 
-    BackHandler(enabled = guide != null || step != Step.CHOOSE) {
-        when {
-            guide != null -> guide = null
-            step == Step.START -> step = Step.CHOOSE
-            step == Step.SAVE -> step = Step.REVIEW
-            step == Step.REVIEW -> step = Step.ADJUST
-            else -> step = Step.START
-        }
-    }
+    BackHandler(enabled = state.guide != null || state.step != Step.CHOOSE) { vm.onBack() }
 
-    guide?.let { section ->
-        GuidelinesScreen(spec, section, onBack = { guide = null })
+    state.guide?.let { section ->
+        GuidelinesScreen(spec, section, onBack = vm::onGuideClosed)
         return
     }
-    if (b == null && step !in setOf(Step.CHOOSE, Step.START, Step.CAMERA)) step = Step.START
 
-    when (step) {
+    when (state.step) {
         Step.CHOOSE -> ChooseScreen(
-            spec, onSelect = { spec = it; prefs.edit().putString("spec", it.name).apply() },
-            onNext = { step = Step.START },
+            spec, onSelect = { vm.onSpecSelected(it); prefs.edit().putString("spec", it.name).apply() },
+            onNext = { vm.onNext(Step.CHOOSE) },
         )
         Step.START -> StartScreen(
-            spec, takePhoto, choosePhoto, onGuide = { guide = spec.guide.first().id },
-            onBack = { step = Step.CHOOSE },
+            spec, takePhoto, choosePhoto, onGuide = { vm.onGuideOpened(spec.guide.first().id) }, onBack = vm::onBack,
         )
-        Step.CAMERA -> CameraScreen(onPhoto = { fromCamera = true; load(it) }, onClose = { step = Step.START }, onTips = { guide = Sections.SETUP }, spec = CAPTURE_FRAMING)
-        Step.ADJUST -> if (b != null) AdjustScreen(
-            spec, b, s, off, head, checks, busy, zoomedOut = zoom <= 1.01f,
-            onFrame = { frame = it; if (needsCenter) center() },
-            onGesture = { c, pan, z ->
-                vm.autoNext = false          // the user has taken over the framing
-                val fh = frameHNow()
-                val base = coverScale(b, frame, fh)
-                val nz = (zoom * z).coerceIn(1f, 4f); val r = nz / zoom
-                val moved = Offset(c.x - (c.x - off.x) * r, c.y - (c.y - off.y) * r) + pan
-                zoom = nz; off = clampOff(moved, base * nz, b, frame, fh)
-            },
-            onGuide = { guide = it }, onBack = { step = Step.START }, onNext = { vm.autoNext = false; step = Step.REVIEW },
-            retakeLabel = if (fromCamera) "Retake" else "Choose another",
-            onRetake = { if (fromCamera) takePhoto() else choosePhoto() },
+        Step.CAMERA -> CameraScreen(
+            onPhoto = { load(it, fromCamera = true) }, onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) }, spec = CAPTURE_FRAMING,
         )
+        Step.ADJUST -> state.source?.let { photo ->
+            AdjustScreen(
+                spec, photo, state.scale, state.crop.offset, state.head, state.checks, state.busy, zoomedOut = state.zoomedOut,
+                onFrame = vm::onFrameMeasured, onGesture = vm::onGesture,
+                onGuide = vm::onGuideOpened, onBack = vm::onBack, onNext = { vm.onNext(Step.ADJUST) },
+                retakeLabel = state.retakeLabel, onRetake = retake,
+            )
+        }
         Step.REVIEW -> ReviewScreen(
-            spec, result, checks, busy, whiten, segFailed, vm.segMsg, ticked,
-            // Things the app can't check itself for this photo.
-            manual = spec.manualChecks +
-                (if (!fromCamera && takenAt == null) listOf("Taken in the last 6 months") else emptyList()) +
-                (if (!fromCamera) listOf("No filters, editing, or AI") else emptyList()),
-            onWhiten = { whiten = it }, enhance = enhance, onEnhance = { enhance = it },
-            level = vm.enhanceLevel, onLevel = { vm.enhanceLevel = it }, original = vm.original, onGuide = { guide = it },
-            onBack = { step = Step.ADJUST }, onNext = { step = Step.SAVE },
-            retakeLabel = if (fromCamera) "Retake" else "Choose another",
-            onRetake = { if (fromCamera) takePhoto() else choosePhoto() },
+            spec, state.result, state.checks, state.busy, state.edits.whiten, state.segFailed, state.segMsg,
+            state.ticked, onTick = vm::onTickChanged, manual = state.manualChecks,
+            onWhiten = vm::onWhitenChanged, enhance = state.edits.enhance, onEnhance = vm::onEnhanceChanged,
+            level = state.edits.level, onLevel = vm::onEnhanceLevelChanged, original = state.original, onGuide = vm::onGuideOpened,
+            onBack = vm::onBack, onNext = { vm.onNext(Step.REVIEW) },
+            retakeLabel = state.retakeLabel, onRetake = retake,
         )
         Step.SAVE -> SaveScreen(
-            spec, result, busy, vm.fourUp, { vm.fourUp = it }, whiten && segFailed, vm.saved,
-            onGuide = { guide = it }, onBack = { step = Step.REVIEW }, onStartOver = { startOver() },
+            spec, state.result, state.busy, state.fourUp, vm::onFourUpChanged, state.edits.whiten && state.segFailed,
+            state.saved, onSaved = vm::onSaved,
+            onGuide = vm::onGuideOpened, onBack = vm::onBack, onStartOver = vm::onStartOver,
             // Debug builds only: keep the original, the plain crop and the result for background testing.
             onSavedDigital = { after ->
-                val orig = bmp
-                if (orig != null && isDebugBuild(ctx)) {
-                    val before = capSize(cropFrame(orig, off, s, frame, frameH))
-                    saveTestCopies(ctx, orig, before, after)
+                val made = vm.state.value.cropInput
+                if (made != null && isDebugBuild(ctx)) {
+                    val before = capSize(cropFrame(made.source, made.crop.offset, made.scale, made.crop.frameWidth, made.frameHeight))
+                    saveTestCopies(ctx, made.source, before, after)
                 }
             },
         )
@@ -515,7 +449,7 @@ fun AdjustScreen(
 @Composable
 fun ReviewScreen(
     spec: PhotoSpec, result: Bitmap?, checks: List<Check>, busy: Boolean, whiten: Boolean, segFailed: Boolean, segMsg: String?,
-    ticked: MutableList<Int>, manual: List<String>, onWhiten: (Boolean) -> Unit, onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
+    ticked: Set<Int>, onTick: (Int, Boolean) -> Unit, manual: List<String>, onWhiten: (Boolean) -> Unit, onGuide: (String) -> Unit, onBack: () -> Unit, onNext: () -> Unit,
     retakeLabel: String, onRetake: () -> Unit, enhance: Boolean, onEnhance: (Boolean) -> Unit,
     level: EnhanceLevel, onLevel: (EnhanceLevel) -> Unit, original: Bitmap?,
 ) {
@@ -606,10 +540,10 @@ fun ReviewScreen(
         Text("Check these yourself", style = MaterialTheme.typography.titleSmall)
         manual.forEachIndexed { i, item ->
             Row(
-                Modifier.fillMaxWidth().clickable { if (i in ticked) ticked.remove(i) else ticked.add(i) },
+                Modifier.fillMaxWidth().clickable { onTick(i, i !in ticked) },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Checkbox(i in ticked, { if (it) ticked.add(i) else ticked.remove(i) })
+                Checkbox(i in ticked, { onTick(i, it) })
                 Text(item, style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -680,7 +614,7 @@ private fun Verdict(checks: List<Check>, busy: Boolean, manualLeft: Int) {
 @Composable
 fun SaveScreen(
     spec: PhotoSpec, result: Bitmap?, busy: Boolean, fourUp: Boolean, onFourUp: (Boolean) -> Unit, bgFailed: Boolean,
-    saved: MutableMap<String, SavedImage>,
+    saved: Map<String, SavedImage>, onSaved: (String, SavedImage) -> Unit,
     onGuide: (String) -> Unit, onBack: () -> Unit, onStartOver: () -> Unit,
     onSavedDigital: (Bitmap) -> Unit = {},
 ) {
@@ -717,7 +651,7 @@ fun SaveScreen(
                             saving = true
                             scope.launch {
                                 val f = withContext(Dispatchers.IO) { savePhoto(ctx, r, ex)?.also { onSavedDigital(r) } }
-                                if (f != null) saved[ex.label] = SavedImage(f.second, "${f.first.width} × ${f.first.height} px, ${f.first.kb} KB")
+                                if (f != null) onSaved(ex.label, SavedImage(f.second, "${f.first.width} × ${f.first.height} px, ${f.first.kb} KB"))
                                 else toast("Couldn’t save the photo")
                                 saving = false
                             }
@@ -754,7 +688,7 @@ fun SaveScreen(
                         val uri = withContext(Dispatchers.IO) {
                             saveJpeg(ctx, sh, "passport-photo-4x6-${if (spec.widthMm != spec.heightMm) copiesPerSheet(spec) else if (fourUp) 4 else 2}up-${System.currentTimeMillis()}.jpg")
                         }
-                        if (uri != null) saved[printKey] = SavedImage(uri, "4×6 print sheet")
+                        if (uri != null) onSaved(printKey, SavedImage(uri, "4×6 print sheet"))
                         else toast("Couldn’t save the print sheet")
                         saving = false
                     }
