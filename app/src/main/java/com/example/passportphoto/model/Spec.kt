@@ -51,6 +51,7 @@ data class PhotoSpec(
     val sizeText: String = "2 × 2 in (51 × 51 mm)",   // shown on the document picker
     val forWhat: String = "",       // one line on the document picker: who it's for
     val country: String = "",       // group header on the document picker; "" for standard sizes
+    val flag: String = "",          // emoji shown next to the country
     val shortName: String = "",     // card title under the country header; "" = name
     val summary: String,            // one line under the start-screen diagram
     val headMin: Float, val headMax: Float,   // chin to top of hair
@@ -77,7 +78,7 @@ data class PhotoSpec(
 // Head 1–1⅜ in of 2 in = 50–69%; eyes 1⅛–1⅜ in from the bottom = 56–69%.
 val US_PASSPORT = PhotoSpec(
     name = "US passport, visa & green card",
-    country = "United States", shortName = "Passport, visa & green card",
+    country = "United States", flag = "🇺🇸", shortName = "Passport, visa & green card",
     forWhat = "One photo for all three, printed or uploaded online",
     smileAllowed = true,
     whiteBgNote = "The State Department rejects photos changed with software, filters, or AI, and hasn’t clearly said " +
@@ -170,7 +171,7 @@ val US_PASSPORT = PhotoSpec(
 // Applications made inside India (Passport Seva) may use a different, non-square size; not supported yet.
 val INDIA_PASSPORT_ABROAD = PhotoSpec(
     name = "India – Passport & OCI card",
-    country = "India", shortName = "Passport & OCI card",
+    country = "India", flag = "🇮🇳", shortName = "Passport & OCI card",
     forWhat = "Passport applied for from abroad, or OCI (Overseas Citizenship of India)",
     smileAllowed = false,
     whiteBgNote = "Altered photos can be rejected, and Indian missions haven’t said whether background replacement is " +
@@ -255,7 +256,7 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
 // A plain standard size, for forms that only state "2 × 2 in": general photo rules, no country-specific ones.
 // Geometry reuses the common 2 × 2 in head (50–69%) and eye (56–69%) ranges; the guide tells people to check their form.
 val STANDARD_2X2 = US_PASSPORT.copy(
-    name = "2 × 2 in", country = "", shortName = "",
+    name = "2 × 2 in", country = "", flag = "", shortName = "",
     forWhat = "Any form that asks for 2 × 2 in",
     summary = "Plain white background",
     whiteBgNote = "Many offices reject photos changed with software, filters, or AI. A real white wall is the safest choice.",

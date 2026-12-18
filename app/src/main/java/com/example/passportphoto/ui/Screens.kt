@@ -45,6 +45,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -268,7 +269,7 @@ fun ChooseScreen(spec: PhotoSpec, onSelect: (PhotoSpec) -> Unit, onNext: () -> U
         Text("What is the photo for?", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             DOCUMENTS.groupBy { it.country }.forEach { (country, docs) ->
-                GroupHeader(country)
+                GroupHeader(country, docs.first().flag)
                 docs.forEach { d -> DocumentCard(d, d == spec, country) { onSelect(d) } }
             }
             GroupHeader("Other sizes")
@@ -290,12 +291,15 @@ fun ChooseScreen(spec: PhotoSpec, onSelect: (PhotoSpec) -> Unit, onNext: () -> U
 }
 
 @Composable
-private fun GroupHeader(text: String) = Text(
-    text.uppercase(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary,
-    modifier = Modifier.padding(top = 8.dp).semantics { heading(); contentDescription = text },
-)
+private fun GroupHeader(text: String, flag: String = "") = Row(
+    Modifier.padding(top = 8.dp).clearAndSetSemantics { heading(); contentDescription = text },
+    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+) {
+    if (flag.isNotEmpty()) Text(flag, style = MaterialTheme.typography.headlineMedium)
+    Text(text.uppercase(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+}
 
-/** One document as a tappable card: radio, short name, what it covers, and the size. */
+/** One document as a tappable card: radio, short name, what it covers, the size, and a passport icon. */
 @Composable
 private fun DocumentCard(d: PhotoSpec, selected: Boolean, country: String, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -308,11 +312,15 @@ private fun DocumentCard(d: PhotoSpec, selected: Boolean, country: String, onCli
     ) {
         Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.Top) {
             RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 12.dp))
-            Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(d.shortName.ifEmpty { d.name }, style = MaterialTheme.typography.titleMedium)
                 Text(d.forWhat, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 Text(d.sizeText, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
+            Box(
+                Modifier.padding(end = 14.dp).size(44.dp).background(if (selected) cs.primary else cs.secondaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { Icon(painterResource(R.drawable.ic_passport), null, tint = if (selected) cs.onPrimary else cs.onSecondaryContainer) }
         }
     }
 }
