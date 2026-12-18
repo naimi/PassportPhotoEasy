@@ -1,6 +1,7 @@
 package com.example.passportphoto
 
 import android.graphics.Bitmap
+import javax.inject.Inject
 
 /** The image processing the ViewModel needs, behind an interface so tests can replace ML Kit. */
 interface PhotoProcessor {
@@ -10,9 +11,10 @@ interface PhotoProcessor {
     /** The same crop before any edits. */
     fun plainCrop(input: CropInput): Bitmap
     fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?): List<Check>
+    fun renderPrintSheet(photo: Bitmap, spec: PhotoSpec, fourUp: Boolean): Bitmap
 }
 
-class MlKitPhotoProcessor : PhotoProcessor {
+class MlKitPhotoProcessor @Inject constructor() : PhotoProcessor {
     override suspend fun measureHead(photo: Bitmap) = com.example.passportphoto.measureHead(photo)
 
     override suspend fun finalCrop(input: CropInput): FinalCrop {
@@ -28,4 +30,7 @@ class MlKitPhotoProcessor : PhotoProcessor {
 
     override fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?) =
         com.example.passportphoto.analyze(result, plain, cheekDiff)
+
+    override fun renderPrintSheet(photo: Bitmap, spec: PhotoSpec, fourUp: Boolean) =
+        com.example.passportphoto.renderPrintSheet(photo, spec, fourUp)
 }

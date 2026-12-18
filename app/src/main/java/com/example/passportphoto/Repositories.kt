@@ -3,19 +3,43 @@ package com.example.passportphoto
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 
-/** Reads photos. Owns the Context so the ViewModel doesn't have to. */
+/** Reads and saves photos. Owns the Context so the ViewModel doesn't have to. Safe to call from the main thread. */
 interface ImageRepository {
     /** Throws if the photo can't be opened. */
-    fun decode(uri: Uri): Bitmap
+    suspend fun decode(uri: Uri): Bitmap
     /** When the photo was taken (EXIF), or null if unknown. */
-    fun photoDate(uri: Uri): Long?
+    suspend fun photoDate(uri: Uri): Long?
+    /** Save a digital photo to the gallery, or null if that failed. */
+    suspend fun savePhoto(photo: Bitmap, export: DigitalExport): SavedImage?
+    /** Save a print sheet with `copies` photos on it to the gallery, or null if that failed. */
+    suspend fun savePrintSheet(sheet: Bitmap, copies: Int): SavedImage?
+    /** Debug builds only, otherwise does nothing: keep a save's inputs and output for background testing. */
+    suspend fun saveTestCopies(original: Bitmap, before: Bitmap, after: Bitmap)
 }
 
-class AndroidImageRepository(context: Context) : ImageRepository {
-    private val ctx = context.applicationContext
-    override fun decode(uri: Uri) = decode(ctx, uri)
-    override fun photoDate(uri: Uri) = photoDate(ctx, uri)
+class AndroidImageRepository @Inject constructor(
+    @ApplicationContext private val ctx: Context,
+    @IoDispatcher private val io: CoroutineDispatcher,
+) : ImageRepository {
+    override suspend fun decode(uri: Uri) = withContext(io) { decode(ctx, uri) }
+    override suspend fun photoDate(uri: Uri) = withContext(io) { photoDate(ctx, uri) }
+
+    override suspend fun savePhoto(photo: Bitmap, export: DigitalExport) = withContext(io) {
+        savePhoto(ctx, photo, export)?.let { (file, uri) -> SavedImage(uri, "${file.width} × ${file.height} px, ${file.kb} KB") }
+    }
+
+    override suspend fun savePrintSheet(sheet: Bitmap, copies: Int) = withContext(io) {
+        saveJpeg(ctx, sheet, "passport-photo-4x6-${copies}up-${System.currentTimeMillis()}.jpg")?.let { SavedImage(it, "4×6 print sheet") }
+    }
+
+    override suspend fun saveTestCopies(original: Bitmap, before: Bitmap, after: Bitmap) = withContext(io) {
+        if (isDebugBuild(ctx)) saveTestCopies(ctx, original, before, after)
+    }
 }
 
 /** Choices remembered between launches. */
@@ -24,8 +48,8 @@ interface SettingsRepository {
     fun saveSpec(spec: PhotoSpec)
 }
 
-class PrefsSettingsRepository(context: Context) : SettingsRepository {
-    private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+class PrefsSettingsRepository @Inject constructor(@ApplicationContext context: Context) : SettingsRepository {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     override fun loadSpec(): PhotoSpec {
         // Earlier versions stored these older names.

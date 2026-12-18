@@ -5,8 +5,11 @@ import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,11 +34,12 @@ sealed interface UiEvent {
  * Owns the state of the photo in progress. The UI reads `state` and reports what happened through the on… functions.
  * Survives the activity being rebuilt (dark-mode switch, font size or language change, folding a foldable).
  */
-class PhotoViewModel(
+@HiltViewModel
+class PhotoViewModel @Inject constructor(
     private val images: ImageRepository,
     private val settings: SettingsRepository,
     private val processor: PhotoProcessor,
-    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,   // where the image processing runs
+    @DefaultDispatcher private val dispatcher: CoroutineDispatcher,   // where the image processing runs
 ) : ViewModel() {
     private val _state = MutableStateFlow(PhotoUiState(spec = settings.loadSpec()))
     val state: StateFlow<PhotoUiState> = _state.asStateFlow()
@@ -46,6 +50,7 @@ class PhotoViewModel(
 
     /** Head measurement of the whole photo, kept so changing the size doesn't measure it again. */
     private var fullMeasure: Pair<Bitmap, HeadMeasure?>? = null
+    private var opening: Job? = null
 
     init {
         // Both restart from scratch, cancelling work in progress, as soon as their inputs change.
@@ -107,22 +112,30 @@ class PhotoViewModel(
 
     // ---- Photo and framing ----
 
-    /** A photo was taken or chosen: open it, forget the previous one's results and go to Adjust. */
+    /**
+     * A photo was taken or chosen: open it in the background, then forget the previous one's results and go to Adjust.
+     * Dropped if the user goes to another step, or picks another photo, before it's open.
+     */
     fun onPhotoPicked(uri: Uri, fromCamera: Boolean) {
-        _state.update { it.copy(fromCamera = fromCamera) }
-        try {
-            val photo = images.decode(uri)
-            val takenAt = if (fromCamera) null else images.photoDate(uri)
-            _state.update {
-                it.copy(
-                    source = photo, takenAt = takenAt,
-                    result = null, head = null, checks = emptyList(), segFailed = false, ticked = emptySet(), saved = emptyMap(),
-                    framing = it.framing.copy(framed = false, autoNext = true),
-                    step = Step.ADJUST,
-                ).centered()
+        val pickedOn = state.value.step
+        opening?.cancel()
+        opening = viewModelScope.launch {
+            try {
+                val photo = images.decode(uri)
+                val takenAt = if (fromCamera) null else images.photoDate(uri)
+                _state.update {
+                    if (it.step != pickedOn) it else it.copy(
+                        source = photo, fromCamera = fromCamera, takenAt = takenAt,
+                        result = null, head = null, checks = emptyList(), segFailed = false, ticked = emptySet(), saved = emptyMap(),
+                        framing = it.framing.copy(framed = false, autoNext = true),
+                        step = Step.ADJUST,
+                    ).centered()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.trySend(UiEvent.PhotoNotOpened)
             }
-        } catch (e: Exception) {
-            _events.trySend(UiEvent.PhotoNotOpened)
         }
     }
 

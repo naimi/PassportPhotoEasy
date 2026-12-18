@@ -72,7 +72,7 @@ import kotlin.math.roundToInt
 fun App() {
     val ctx = LocalContext.current
     // Photo, crop, analysis and step all live in the ViewModel, so they survive the activity being rebuilt.
-    val vm: PhotoViewModel = viewModel { PhotoViewModel(AndroidImageRepository(ctx), PrefsSettingsRepository(ctx), MlKitPhotoProcessor()) }
+    val vm: PhotoViewModel = viewModel()
     // A snapshot for drawing. Callbacks that need the value right now read vm.state.value instead.
     val state by vm.state.collectAsStateWithLifecycle()
     val spec = state.spec
