@@ -11,7 +11,7 @@ official size, and saves it ready to upload or print.
 
 ## Features
 
-- **Pick your document.** US passport, visa or green card, Indian passport or OCI, or a standard size. Each one has
+- **Pick your document.** US passport, Indian passport or OCI, or a standard size. Each one has
   its own size and head-position rules.
 - **Guided camera.** An oval guide and spoken tips like "move back". It can take the photo for you once you're in
   position.
