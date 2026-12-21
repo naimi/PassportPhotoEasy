@@ -44,6 +44,7 @@ import kotlinx.coroutines.withContext
 
 /** Something the UI does once, rather than state it shows. Waits in [PhotoUiState.events] until the UI has done it. */
 sealed interface UiEvent {
+    data object PhotoNotTaken : UiEvent
     data object PhotoNotOpened : UiEvent
     data object PhotoNotSaved : UiEvent
     data object PrintSheetNotSaved : UiEvent
@@ -127,7 +128,10 @@ class PhotoViewModel @Inject constructor(
         }
     }
 
-    fun onCameraOpened() = _state.update { it.copy(step = Step.CAMERA) }
+    fun onCameraOpened() {
+        opening?.cancel()          // an earlier photo still being opened mustn't close the camera
+        _state.update { it.copy(step = Step.CAMERA, openingShot = false) }
+    }
     fun onGuideOpened(section: String) = _state.update { it.copy(guide = section) }
     fun onGuideClosed() = _state.update { it.copy(guide = null).advancedIfFramed() }
 
@@ -141,19 +145,37 @@ class PhotoViewModel @Inject constructor(
 
     // ---- Photo and framing ----
 
+    /** A photo was chosen from the gallery. */
+    fun onPhotoPicked(uri: Uri) = open(fromCamera = false) { uri }
+
+    /** The camera took a photo: its JPEG bytes, and how many degrees to turn it to be upright. */
+    fun onPhotoCaptured(jpeg: ByteArray, rotation: Int) {
+        if (state.value.step == Step.CAMERA) open(fromCamera = true) { images.saveShot(jpeg, rotation) }
+    }
+
+    fun onCaptureFailed() = send(UiEvent.PhotoNotTaken)
+
     /**
-     * A photo was taken or chosen: open it in the background, then forget the previous one's results and go to Adjust.
-     * Dropped if the user goes to another step, or picks another photo, before it's open.
+     * Open the photo from `find` (null if it couldn't be saved) in the background, then forget the previous one's
+     * results and go to Adjust. Dropped if the user goes to another step, or picks another photo, before it's open.
      */
-    fun onPhotoPicked(uri: Uri, fromCamera: Boolean) {
+    private fun open(fromCamera: Boolean, find: suspend () -> Uri?) {
         val pickedOn = state.value.step
         opening?.cancel()
+        _state.update { it.copy(openingShot = fromCamera) }
         opening = viewModelScope.launch {
             try {
+                val uri = find()
+                if (uri == null) {
+                    _state.update { it.copy(openingShot = false) }
+                    send(UiEvent.PhotoNotTaken)
+                    return@launch
+                }
                 val photo = images.decode(uri)
                 val takenAt = if (fromCamera) null else images.photoDate(uri)
                 _state.update {
-                    if (it.step != pickedOn) it else it.copy(
+                    if (it.step != pickedOn) it.copy(openingShot = false) else it.copy(
+                        openingShot = false,
                         source = photo, fromCamera = fromCamera, takenAt = takenAt,
                         result = null, head = null, checks = emptyList(), segFailed = false, ticked = emptySet(), saved = emptyMap(),
                         framing = it.framing.copy(framed = false, autoNext = true),
@@ -163,6 +185,7 @@ class PhotoViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _state.update { it.copy(openingShot = false) }
                 send(UiEvent.PhotoNotOpened)
             }
         }

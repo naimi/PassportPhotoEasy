@@ -6,11 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.MediaStore
 import android.widget.Toast
 import com.example.passportphoto.model.DigitalExport
 import java.io.File
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -21,6 +23,29 @@ fun decode(ctx: Context, uri: Uri): Bitmap =
         dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         if (max(info.size.width, info.size.height) > 4096) dec.setTargetSampleSize(2)
     }
+
+/** Write a photo just taken to the app's cache, replacing the previous one. Returns null if that failed. */
+fun saveShot(ctx: Context, jpeg: ByteArray, rotation: Int): Uri? = try {
+    val file = File(File(ctx.cacheDir, "images").apply { mkdirs() }, "shot.jpg")
+    file.writeBytes(jpeg)
+    setRotation(file, rotation)
+    Uri.fromFile(file)
+} catch (e: IOException) { null }
+
+/** Make sure the JPEG's rotation tag matches what CameraX reports; only rewrites the file if it doesn't. */
+private fun setRotation(file: File, degrees: Int) {
+    val want = when (degrees) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
+    }
+    val exif = ExifInterface(file.path)
+    val has = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    if (has == want || (has == ExifInterface.ORIENTATION_UNDEFINED && want == ExifInterface.ORIENTATION_NORMAL)) return
+    exif.setAttribute(ExifInterface.TAG_ORIENTATION, want.toString())
+    exif.saveAttributes()
+}
 
 /** A digital file ready to save: the JPEG bytes and its pixel size. */
 class DigitalFile(val bytes: ByteArray, val width: Int, val height: Int) { val kb get() = (bytes.size + 999) / 1000 }

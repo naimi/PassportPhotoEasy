@@ -46,6 +46,8 @@ class FakePhotoProcessor : PhotoProcessor {
 class FakeImageRepository : ImageRepository {
     var openFails = false
     var openGate: CompletableDeferred<Unit>? = null      // set to hold decode until completed
+    var shotFails = false
+    val shots = mutableListOf<Pair<ByteArray, Int>>()     // bytes and rotation
     var saveFails = false
     var saveGate: CompletableDeferred<Unit>? = null      // set to hold savePhoto until completed
     val digitalSaves = mutableListOf<DigitalExport>()
@@ -57,6 +59,7 @@ class FakeImageRepository : ImageRepository {
         return testPhoto()
     }
     override suspend fun photoDate(uri: Uri) = 7L
+    override suspend fun saveShot(jpeg: ByteArray, rotation: Int): Uri? { shots += jpeg to rotation; return if (shotFails) null else Uri.EMPTY }
     override suspend fun savePhoto(photo: Bitmap, export: DigitalExport): SavedImage? {
         digitalSaves += export
         saveGate?.await()

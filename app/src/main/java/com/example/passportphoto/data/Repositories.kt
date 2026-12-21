@@ -23,6 +23,8 @@ interface ImageRepository {
     suspend fun decode(uri: Uri): Bitmap
     /** When the photo was taken (EXIF), or null if unknown. */
     suspend fun photoDate(uri: Uri): Long?
+    /** Keep a photo just taken, replacing the previous one. `rotation` is in degrees. Null if it couldn't be saved. */
+    suspend fun saveShot(jpeg: ByteArray, rotation: Int): Uri?
     /** Save a digital photo to the gallery, or null if that failed. */
     suspend fun savePhoto(photo: Bitmap, export: DigitalExport): SavedImage?
     /** Save a print sheet with `copies` photos on it to the gallery, or null if that failed. */
@@ -37,6 +39,8 @@ class AndroidImageRepository @Inject constructor(
 ) : ImageRepository {
     override suspend fun decode(uri: Uri) = withContext(io) { decode(ctx, uri) }
     override suspend fun photoDate(uri: Uri) = withContext(io) { photoDate(ctx, uri) }
+
+    override suspend fun saveShot(jpeg: ByteArray, rotation: Int) = withContext(io) { saveShot(ctx, jpeg, rotation) }
 
     override suspend fun savePhoto(photo: Bitmap, export: DigitalExport) = withContext(io) {
         savePhoto(ctx, photo, export)?.let { (file, uri) -> SavedImage(uri, "${file.width} × ${file.height} px, ${file.kb} KB") }

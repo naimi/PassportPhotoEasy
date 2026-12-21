@@ -101,6 +101,7 @@ fun App() {
     LaunchedEffect(state.events) {
         val event = state.events.firstOrNull() ?: return@LaunchedEffect
         when (event) {
+            UiEvent.PhotoNotTaken -> toast("Couldn’t take the photo. Try again.")
             UiEvent.PhotoNotOpened -> toast("That photo couldn’t be opened. Choose a JPEG or PNG.")
             UiEvent.PhotoNotSaved -> toast("Couldn’t save the photo")
             UiEvent.PrintSheetNotSaved -> toast("Couldn’t save the print sheet")
@@ -110,7 +111,7 @@ fun App() {
         vm.onEventHandled(event)
     }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.onPhotoPicked(u, fromCamera = false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.onPhotoPicked(u) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.onCameraOpened() else toast("Camera permission is needed to take a photo.")
     }
@@ -137,7 +138,8 @@ fun App() {
             spec, takePhoto, choosePhoto, onGuide = { vm.onGuideOpened(spec.guide.first().id) }, onBack = vm::onBack,
         )
         Step.CAMERA -> CameraScreen(
-            onPhoto = { vm.onPhotoPicked(it, fromCamera = true) }, onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) },
+            onCaptured = vm::onPhotoCaptured, onCaptureFailed = vm::onCaptureFailed, opening = state.openingShot,
+            onClose = vm::onBack, onTips = { vm.onGuideOpened(Sections.SETUP) },
             voice = state.voice, onVoice = vm::onVoiceChanged, auto = state.autoCapture, onAuto = vm::onAutoCaptureChanged, spec = CAPTURE_FRAMING,
         )
         Step.ADJUST -> state.source?.let { photo ->

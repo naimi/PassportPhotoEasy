@@ -1,8 +1,5 @@
 package com.example.passportphoto.ui
 
-import android.media.ExifInterface
-import android.net.Uri
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.*
@@ -43,13 +40,12 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 // Guidance only: reads the live frames, never changes the photo.
 // `crop` is the visible frame (the shared viewport) in upright image coordinates; any shape.
@@ -83,24 +79,10 @@ fun uprightRect(r: android.graphics.Rect, bufW: Int, bufH: Int, rot: Int): andro
     else -> android.graphics.Rect(r)
 }
 
-/** Make sure the JPEG's rotation tag matches what CameraX reports; only rewrites the file if it doesn't. */
-private fun setRotation(file: File, degrees: Int) {
-    val want = when (degrees) {
-        90 -> ExifInterface.ORIENTATION_ROTATE_90
-        180 -> ExifInterface.ORIENTATION_ROTATE_180
-        270 -> ExifInterface.ORIENTATION_ROTATE_270
-        else -> ExifInterface.ORIENTATION_NORMAL
-    }
-    val exif = ExifInterface(file.path)
-    val has = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-    if (has == want || (has == ExifInterface.ORIENTATION_UNDEFINED && want == ExifInterface.ORIENTATION_NORMAL)) return
-    exif.setAttribute(ExifInterface.TAG_ORIENTATION, want.toString())
-    exif.saveAttributes()
-}
-
+/** `onCaptured` gets the photo's JPEG bytes and rotation in degrees; `opening` is true while that photo is being opened. */
 @Composable
 fun CameraScreen(
-    onPhoto: (Uri) -> Unit, onClose: () -> Unit, onTips: () -> Unit,
+    onCaptured: (ByteArray, Int) -> Unit, onCaptureFailed: () -> Unit, opening: Boolean, onClose: () -> Unit, onTips: () -> Unit,
     voice: Boolean, onVoice: (Boolean) -> Unit, auto: Boolean, onAuto: (Boolean) -> Unit, spec: PhotoSpec = US_PASSPORT,
 ) {
     val ctx = LocalContext.current
@@ -115,6 +97,7 @@ fun CameraScreen(
     // `auto`: once the pose has been good for a moment, count down 3-2-1 and take the photo.
     var count by remember { mutableStateOf<Int?>(null) }      // countdown number on screen, or null
     var shooting by remember { mutableStateOf(false) }
+    val busy by rememberUpdatedState(shooting || opening)    // one photo at a time
     // Face detection flickers frame to frame; only treat the pose as lost after it's been bad for 0.6 s.
     var steady by remember { mutableStateOf(false) }
     LaunchedEffect(good) { if (good) steady = true else { delay(600); steady = false } }
@@ -151,32 +134,25 @@ fun CameraScreen(
     }
 
     fun shoot() {
-        if (shooting) return
+        if (shooting || busy) return             // `busy` only updates on the next redraw
         shooting = true
-        val file = File(File(ctx.cacheDir, "images").apply { mkdirs() }, "shot.jpg")
-        fun failed() {
-            shooting = false
-            Toast.makeText(ctx, "Couldn’t take the photo. Try again.", Toast.LENGTH_LONG).show()
-        }
         // Taken in memory, because saving straight to a file crops it to the preview. The whole photo is kept so Adjust has
-        // spare room above and below the head.
-        capture.takePicture(ContextCompat.getMainExecutor(ctx), object : ImageCapture.OnImageCapturedCallback() {
+        // spare room above and below the head. The callback runs in the background; `scope` returns to the main thread, and
+        // drops the photo if the camera has been closed meanwhile.
+        capture.takePicture(Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val rot = image.imageInfo.rotationDegrees
                 val bytes = image.use { val buf = it.planes[0].buffer; buf.rewind(); ByteArray(buf.remaining()).also(buf::get) }
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        try { file.writeBytes(bytes); setRotation(file, rot); true } catch (e: java.io.IOException) { false }
-                    }
-                    if (ok) onPhoto(Uri.fromFile(file)) else failed()
-                }
+                scope.launch { onCaptured(bytes, rot); shooting = false }
             }
-            override fun onError(e: ImageCaptureException) = failed()
+            override fun onError(e: ImageCaptureException) {
+                scope.launch { shooting = false; onCaptureFailed() }
+            }
         })
     }
     LaunchedEffect(steady, auto) {
         count = null
-        if (!auto || !steady || shooting) return@LaunchedEffect
+        if (!auto || !steady || busy) return@LaunchedEffect
         // About 2.7 s from a good pose to the photo: a short hold, "Hold still", then a quick 3-2-1.
         delay(400)                                   // pose must hold briefly before the countdown starts
         if (voiceNow) speaker.say("Hold still")
@@ -277,9 +253,9 @@ fun CameraScreen(
                     }
                     // Shutter: a white disc inside a ring.
                     Box(
-                        Modifier.size(80.dp).alpha(if (shooting) 0.4f else 1f).border(4.dp, Color.White, CircleShape).padding(9.dp)
+                        Modifier.size(80.dp).alpha(if (busy) 0.4f else 1f).border(4.dp, Color.White, CircleShape).padding(9.dp)
                             .clip(CircleShape).background(Color.White)
-                            .clickable(enabled = !shooting, role = Role.Button) { shoot() }
+                            .clickable(enabled = !busy, role = Role.Button) { shoot() }
                             .semantics { contentDescription = "Take photo" },
                     )
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

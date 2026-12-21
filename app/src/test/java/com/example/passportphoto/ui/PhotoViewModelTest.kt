@@ -46,7 +46,12 @@ class PhotoViewModelTest {
     /** Let `ms` pass, including what's due exactly then (advanceTimeBy stops just before it). */
     private fun TestScope.pass(ms: Long) { advanceTimeBy(ms); runCurrent() }
 
-    private fun TestScope.pick(fromCamera: Boolean = false) { vm.onPhotoPicked(Uri.EMPTY, fromCamera); runCurrent() }
+    private val jpeg = byteArrayOf(1, 2, 3)
+
+    private fun TestScope.pick(fromCamera: Boolean = false) {
+        if (fromCamera) { vm.onCameraOpened(); vm.onPhotoCaptured(jpeg, 90) } else vm.onPhotoPicked(Uri.EMPTY)
+        runCurrent()
+    }
 
     /** Pick a photo on a measured frame and let the checks finish. A good head ends up on Review. */
     private fun TestScope.pickAndCheck() { pick(); vm.onFrameMeasured(500f); pass(300) }
@@ -87,6 +92,32 @@ class PhotoViewModelTest {
         pick(); assertEquals(Step.START, s.step)
         vm.onBack(); images.openGate!!.complete(Unit); runCurrent()
         assertEquals(Step.CHOOSE, s.step); assertNull(s.source)
+    }
+
+    @Test fun `a photo taken is saved with its rotation, then opened`() = runTest {
+        images.openGate = CompletableDeferred()
+        pick(fromCamera = true)
+        assertSame(jpeg, images.shots.single().first); assertEquals(90, images.shots.single().second)
+        assertTrue(s.openingShot); assertEquals(Step.CAMERA, s.step)
+        images.openGate!!.complete(Unit); runCurrent()
+        assertFalse(s.openingShot); assertEquals(Step.ADJUST, s.step)
+    }
+
+    @Test fun `a photo that can't be saved or opened leaves the camera ready`() = runTest {
+        images.shotFails = true; pick(fromCamera = true)
+        assertEquals(Step.CAMERA, s.step); assertFalse(s.openingShot)
+        images.shotFails = false; images.openFails = true; pick(fromCamera = true)
+        assertEquals(Step.CAMERA, s.step); assertFalse(s.openingShot)
+        assertEquals(listOf(UiEvent.PhotoNotTaken, UiEvent.PhotoNotOpened), s.events)
+    }
+
+    @Test fun `closing the camera drops its photo, even if it's opened again`() = runTest {
+        images.openGate = CompletableDeferred()
+        pick(fromCamera = true); vm.onBack()
+        vm.onPhotoCaptured(jpeg, 0); runCurrent(); assertEquals(1, images.shots.size)
+        vm.onCameraOpened(); assertFalse(s.openingShot)
+        images.openGate!!.complete(Unit); runCurrent()
+        assertEquals(Step.CAMERA, s.step); assertNull(s.source)
     }
 
     // ---- Crop and checks ----

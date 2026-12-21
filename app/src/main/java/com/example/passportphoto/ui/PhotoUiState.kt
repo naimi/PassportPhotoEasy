@@ -33,6 +33,7 @@ data class PhotoUiState(
     // Camera settings, remembered between launches.
     val voice: Boolean = false,         // spoken hints
     val autoCapture: Boolean = true,    // take the photo by itself once the pose is good
+    val openingShot: Boolean = false,   // a photo just taken is being saved and opened
 
     // Photo and crop.
     val source: Bitmap? = null,
