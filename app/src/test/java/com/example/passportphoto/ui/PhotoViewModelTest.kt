@@ -12,7 +12,6 @@ import com.example.passportphoto.processing.SIDE_LIGHT
 import com.example.passportphoto.processing.Status
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -78,8 +77,8 @@ class PhotoViewModelTest {
         pick(fromCamera = true); val before = s
         images.openFails = true
         pick(fromCamera = false)
-        assertEquals(before, s)
-        assertEquals(UiEvent.PhotoNotOpened, vm.events.first())
+        assertEquals(before, s.copy(events = before.events))
+        assertEquals(listOf(UiEvent.PhotoNotOpened), s.events)
     }
 
     @Test fun `a photo is dropped if the user moves on before it's open`() = runTest {
@@ -242,8 +241,9 @@ class PhotoViewModelTest {
     @Test fun `failed saves are reported`() = runTest {
         images.saveFails = true
         pickAndCheck(); vm.onNext(Step.REVIEW); runCurrent()
-        vm.onSaveDigital(export); runCurrent(); assertEquals(UiEvent.PhotoNotSaved, vm.events.first())
-        vm.onSavePrintSheet(); runCurrent(); assertEquals(UiEvent.PrintSheetNotSaved, vm.events.first())
+        vm.onSaveDigital(export); runCurrent(); vm.onSavePrintSheet(); runCurrent()
+        assertEquals(listOf(UiEvent.PhotoNotSaved, UiEvent.PrintSheetNotSaved), s.events)
+        vm.onEventHandled(UiEvent.PhotoNotSaved); assertEquals(listOf(UiEvent.PrintSheetNotSaved), s.events)
         assertTrue(s.saved.isEmpty()); assertTrue(s.canSave)
     }
 }

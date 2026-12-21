@@ -30,7 +30,6 @@ import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,12 +38,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Something the UI does once, rather than state it shows. */
+/** Something the UI does once, rather than state it shows. Waits in [PhotoUiState.events] until the UI has done it. */
 sealed interface UiEvent {
     data object PhotoNotOpened : UiEvent
     data object PhotoNotSaved : UiEvent
@@ -68,10 +66,6 @@ class PhotoViewModel @Inject constructor(
         PhotoUiState(spec = settings.loadSpec(), voice = settings.voice, autoCapture = settings.autoCapture)
     )
     val state: StateFlow<PhotoUiState> = _state.asStateFlow()
-
-    // Buffered, so an event sent while the screen is being rebuilt is delivered afterwards instead of lost.
-    private val _events = Channel<UiEvent>(Channel.BUFFERED)
-    val events = _events.receiveAsFlow()
 
     /** Head measurement of the whole photo, kept so changing the size doesn't measure it again. */
     private var fullMeasure: Pair<Bitmap, HeadMeasure?>? = null
@@ -169,7 +163,7 @@ class PhotoViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _events.trySend(UiEvent.PhotoNotOpened)
+                send(UiEvent.PhotoNotOpened)
             }
         }
     }
@@ -245,12 +239,20 @@ class PhotoViewModel @Inject constructor(
                 val current = it.source != null && it.source === madeFrom?.source && it.savedFrom == madeFrom
                 it.copy(saving = false, saved = if (image != null && current) it.saved + (key to image) else it.saved)
             }
-            if (image == null) _events.trySend(failed)
+            if (image == null) send(failed)
         }
     }
 
-    fun onOpenImage(uri: Uri) { _events.trySend(UiEvent.OpenImage(uri)) }
-    fun onShareImage(uri: Uri) { _events.trySend(UiEvent.ShareImage(uri)) }
+    fun onOpenImage(uri: Uri) = send(UiEvent.OpenImage(uri))
+    fun onShareImage(uri: Uri) = send(UiEvent.ShareImage(uri))
+
+    // ---- One-off events ----
+
+    /** Kept in the state, so an event isn't lost if the screen is being rebuilt or is in the background. */
+    private fun send(event: UiEvent) = _state.update { it.copy(events = it.events + event) }
+
+    /** The UI calls this once it has shown or done [event], so it isn't done again. */
+    fun onEventHandled(event: UiEvent) = _state.update { it.copy(events = it.events - event) }
 
     // ---- Camera settings ----
 

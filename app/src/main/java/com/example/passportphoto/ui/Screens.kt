@@ -96,16 +96,18 @@ fun App() {
     val spec = state.spec
 
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-    LaunchedEffect(vm) {
-        vm.events.collect { event ->
-            when (event) {
-                UiEvent.PhotoNotOpened -> toast("That photo couldn’t be opened. Choose a JPEG or PNG.")
-                UiEvent.PhotoNotSaved -> toast("Couldn’t save the photo")
-                UiEvent.PrintSheetNotSaved -> toast("Couldn’t save the print sheet")
-                is UiEvent.OpenImage -> openImage(ctx, event.uri)
-                is UiEvent.ShareImage -> shareImage(ctx, event.uri)
-            }
+    // Handles the oldest pending event, then marks it handled; the changed list runs this again for the next one.
+    // Keyed on the whole list, so two equal events in a row are both handled.
+    LaunchedEffect(state.events) {
+        val event = state.events.firstOrNull() ?: return@LaunchedEffect
+        when (event) {
+            UiEvent.PhotoNotOpened -> toast("That photo couldn’t be opened. Choose a JPEG or PNG.")
+            UiEvent.PhotoNotSaved -> toast("Couldn’t save the photo")
+            UiEvent.PrintSheetNotSaved -> toast("Couldn’t save the print sheet")
+            is UiEvent.OpenImage -> openImage(ctx, event.uri)
+            is UiEvent.ShareImage -> shareImage(ctx, event.uri)
         }
+        vm.onEventHandled(event)
     }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.onPhotoPicked(u, fromCamera = false) }

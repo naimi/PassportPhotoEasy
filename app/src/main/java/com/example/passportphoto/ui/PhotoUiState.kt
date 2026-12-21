@@ -58,6 +58,8 @@ data class PhotoUiState(
     val saving: Boolean = false,
     val saved: Map<String, SavedImage> = emptyMap(),   // what's been saved from the current result, by button
     val savedFrom: CropInput? = null,                  // the framing and edits the saved images were made from
+
+    val events: List<UiEvent> = emptyList(),           // one-off events the UI hasn't handled yet, oldest first
 ) {
     /** Null until there is a photo and the frame has been measured. */
     val cropInput get() = if (source != null && crop.frameWidth > 0f) CropInput(source, crop, edits, spec) else null
