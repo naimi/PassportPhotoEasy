@@ -1,7 +1,7 @@
 # Passport Photo Easy
 
-An Android app for taking a passport or visa photo at home. It guides you while you take the photo, crops it to the
-official size, and saves it ready to upload or print.
+An Android app for taking a passport photo at home. It guides you while you take the photo, crops it to the
+official size, and saves it to your phone, ready to print or add to an online form.
 
 <p>
   <img src="docs/screenshots/choose.png" width="200" alt="Choose screen: pick the document the photo is for">
@@ -12,13 +12,13 @@ official size, and saves it ready to upload or print.
 
 ## Features
 
-- **Pick your document.** US passport, Indian passport or OCI, or a standard size. Each one has
+- **Pick your document.** US passport, Indian passport, or a standard size. Each one has
   its own size and head-position rules.
 - **Guided camera.** An oval guide and spoken tips like "move back". It can take the photo for you once you're in
   position.
 - **Automatic crop.** Finds your face and crops the photo to the rules. You can drag and pinch to adjust.
 - **Optional edits.** A white background and a light "Enhance photo". The app always tells you when a photo was edited.
-- **Ready to submit.** Saves files that meet each upload site's limits, plus a 4 × 6 print sheet.
+- **Ready to submit.** Saves a digital photo for online forms, plus a 4 × 6 print sheet.
 - **Private.** Everything runs on the phone. The app has no internet permission.
 
 ## Tech stack

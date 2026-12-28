@@ -69,8 +69,8 @@ class PrefsSettingsRepository @Inject constructor(@ApplicationContext context: C
     override fun loadSpec(): PhotoSpec {
         // Earlier versions stored these older names.
         val name = when (val n = prefs.getString("spec", null)) {
-            "US passport" -> US_PASSPORT.name
-            "Indian passport (abroad)" -> INDIA_PASSPORT_ABROAD.name
+            "US passport, visa & green card" -> US_PASSPORT.name
+            "Indian passport (abroad)", "India – Passport & OCI card" -> INDIA_PASSPORT_ABROAD.name
             else -> n
         }
         return SPECS.firstOrNull { it.name == name } ?: SPECS.first()

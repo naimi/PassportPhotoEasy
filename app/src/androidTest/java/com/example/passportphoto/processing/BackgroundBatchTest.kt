@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.passportphoto.data.encodeDigital
+import com.example.passportphoto.model.DigitalExport
 import com.example.passportphoto.model.INDIA_PASSPORT_ABROAD
 import com.example.passportphoto.model.STANDARD_35X45
 import com.example.passportphoto.model.STANDARD_50X70
@@ -76,7 +77,7 @@ class BackgroundBatchTest {
                 poseChecks(m, INDIA_PASSPORT_ABROAD).joinToString(" | ") { "${it.status}: ${it.title}" })
             Log.i(TAG, "$name lighting (cheekDiff ${m?.cheekDiff}): " +
                 analyze(crop, crop, m?.cheekDiff).drop(1).joinToString(" | ") { "${it.status}: ${it.title}" })
-            for (ex in (US_PASSPORT.digital + INDIA_PASSPORT_ABROAD.digital).filter { it.maxKb != null }) {
+            for (ex in listOf(DigitalExport("240 KB", "", 600, 240), DigitalExport("200 KB", "", 600, 200))) {
                 val f = encodeDigital(crop, ex)
                 Log.i(TAG, "$name digital ${ex.label}: " + (f?.let { "${it.width}x${it.height} ${it.kb} KB (limit ${ex.maxKb})" } ?: "TOO BIG"))
             }

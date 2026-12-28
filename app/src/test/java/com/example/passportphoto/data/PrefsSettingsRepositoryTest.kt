@@ -35,10 +35,14 @@ class PrefsSettingsRepositoryTest {
     }
 
     @Test fun `names stored by earlier versions still work`() {
-        prefs.edit().putString("spec", "Indian passport (abroad)").commit()
-        assertEquals(INDIA_PASSPORT_ABROAD, repository().loadSpec())
-        prefs.edit().putString("spec", "US passport").commit()
-        assertEquals(US_PASSPORT, repository().loadSpec())
+        for (old in listOf("Indian passport (abroad)", "India – Passport & OCI card")) {
+            prefs.edit().putString("spec", old).commit()
+            assertEquals(INDIA_PASSPORT_ABROAD, repository().loadSpec())
+        }
+        for (old in listOf("US passport", "US passport, visa & green card")) {
+            prefs.edit().putString("spec", old).commit()
+            assertEquals(US_PASSPORT, repository().loadSpec())
+        }
         prefs.edit().putString("spec", "no such size").commit()
         assertEquals(SPECS.first(), repository().loadSpec())
     }

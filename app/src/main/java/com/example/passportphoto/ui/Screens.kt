@@ -262,7 +262,7 @@ fun StartScreen(spec: PhotoSpec, onTake: () -> Unit, onChoose: () -> Unit, onGui
 
 /**
  * First screen: documents with their own rules, as cards grouped by country, then plain standard sizes.
- * Everything is one radio group, so TalkBack reads e.g. "India, Passport & OCI card, selected".
+ * Everything is one radio group, so TalkBack reads e.g. "India, Passport, selected".
  */
 @Composable
 fun ChooseScreen(spec: PhotoSpec, onSelect: (PhotoSpec) -> Unit, onNext: () -> Unit) {
@@ -286,8 +286,10 @@ fun ChooseScreen(spec: PhotoSpec, onSelect: (PhotoSpec) -> Unit, onNext: () -> U
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 12.dp))
-                    Text(sz.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(112.dp))
-                    Text(sz.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column {
+                        Text(sz.shortName.ifEmpty { sz.name }, style = MaterialTheme.typography.bodyLarge)
+                        Text(sz.forWhat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -303,14 +305,14 @@ private fun GroupHeader(text: String, flag: String = "") = Row(
     Text(text.uppercase(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
 }
 
-/** One document as a tappable card: radio, short name, what it covers, the size, and a passport icon. */
+/** One document as a tappable card: radio, short name, what it covers, its key rules, and a passport icon. */
 @Composable
 private fun DocumentCard(d: PhotoSpec, selected: Boolean, country: String, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     OutlinedCard(
         modifier = Modifier.fillMaxWidth()
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = "$country, ${d.shortName.ifEmpty { d.name }}. ${d.forWhat}. ${d.sizeText}" },
+            .semantics(mergeDescendants = true) { contentDescription = "$country, ${d.shortName.ifEmpty { d.name }}. ${d.forWhat}. ${d.keyRules}" },
         border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) cs.primary else cs.outlineVariant),
         colors = CardDefaults.outlinedCardColors(containerColor = if (selected) cs.primaryContainer else cs.surfaceContainerLowest),
     ) {
@@ -319,7 +321,7 @@ private fun DocumentCard(d: PhotoSpec, selected: Boolean, country: String, onCli
             Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(d.shortName.ifEmpty { d.name }, style = MaterialTheme.typography.titleMedium)
                 Text(d.forWhat, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                Text(d.sizeText, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text(d.keyRules, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             Box(
                 Modifier.padding(end = 14.dp).size(44.dp).background(if (selected) cs.primary else cs.secondaryContainer, CircleShape),
@@ -579,7 +581,7 @@ fun SaveScreen(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Digital photo", style = MaterialTheme.typography.titleMedium)
-                Text("For uploading to an online form.", style = MaterialTheme.typography.bodySmall)
+                Text("Saves to your gallery, so you can add it to an online form yourself.", style = MaterialTheme.typography.bodySmall)
                 spec.digital.forEach { ex ->
                     HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
