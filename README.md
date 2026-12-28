@@ -12,13 +12,14 @@ official size, and saves it to your phone, ready to print or add to an online fo
 
 ## Features
 
-- **Pick your document.** US passport, Indian passport, or a standard size. Each one has
-  its own size and head-position rules.
+- **Pick your document.** US passport (2 × 2 in), Indian passport (35 × 45 mm), or a standard size. Each one has its own
+  rules for size, head position and expression.
 - **Guided camera.** An oval guide and spoken tips like "move back". It can take the photo for you once you're in
   position.
 - **Automatic crop.** Finds your face and crops the photo to the rules. You can drag and pinch to adjust.
 - **Optional edits.** A white background and a light "Enhance photo". The app always tells you when a photo was edited.
-- **Ready to submit.** Saves a digital photo for online forms, plus a 4 × 6 print sheet.
+- **Ready to submit.** Saves the photo you reviewed as a digital file for online forms, and as a 4 × 6 print sheet to
+  cut out.
 - **Private.** Everything runs on the phone. The app has no internet permission.
 
 ## Tech stack

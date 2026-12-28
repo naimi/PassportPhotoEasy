@@ -12,7 +12,7 @@ interface PhotoProcessor {
     suspend fun finalCrop(input: CropInput): FinalCrop
     /** The same crop before any edits. */
     fun plainCrop(input: CropInput): Bitmap
-    fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?): List<Check>
+    fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?, closeUp: Boolean): List<Check>
     fun renderPrintSheet(photo: Bitmap, spec: PhotoSpec, fourUp: Boolean): Bitmap
 }
 
@@ -30,8 +30,8 @@ class MlKitPhotoProcessor @Inject constructor() : PhotoProcessor {
     override fun plainCrop(input: CropInput) =
         capSize(cropFrame(input.source, input.crop.offset, input.scale, input.crop.frameWidth, input.frameHeight))
 
-    override fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?) =
-        com.example.passportphoto.processing.analyze(result, plain, cheekDiff)
+    override fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?, closeUp: Boolean) =
+        com.example.passportphoto.processing.analyze(result, plain, cheekDiff, closeUp)
 
     override fun renderPrintSheet(photo: Bitmap, spec: PhotoSpec, fourUp: Boolean) =
         com.example.passportphoto.processing.renderPrintSheet(photo, spec, fourUp)

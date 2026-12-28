@@ -3,6 +3,8 @@ package com.example.passportphoto.ui
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import com.example.passportphoto.model.STANDARD_35X45
+import com.example.passportphoto.model.INDIA_PASSPORT_ABROAD
+import com.example.passportphoto.model.SPECS
 import com.example.passportphoto.model.Sections
 import com.example.passportphoto.model.US_PASSPORT
 import com.example.passportphoto.processing.Check
@@ -267,6 +269,22 @@ class PhotoViewModelTest {
         assertEquals(listOf(2, 4), images.printSaves)
         assertEquals(setOf(printKey(false), printKey(true)), s.saved.keys)
         vm.onBack(); runCurrent(); assertNull(s.printSheet)
+    }
+
+    @Test fun `the digital photo saved is the one Review shows`() = runTest {
+        pickAndCheck()
+        for (spec in SPECS) {
+            vm.onSpecSelected(spec); pass(300)
+            vm.onSaveDigital(spec.digital.single()); runCurrent()
+            assertSame(spec.name, s.result, images.digitalPhotos.last())
+        }
+    }
+
+    @Test fun `an Indian photo framed automatically goes on to Review`() = runTest {
+        settings.spec = INDIA_PASSPORT_ABROAD
+        processor.head = GOOD_HEAD.copy(top = 0.035f, chin = 0.86f, eyes = 0.47f)
+        pickAndCheck()
+        assertEquals(Step.REVIEW, s.step)
     }
 
     @Test fun `failed saves are reported`() = runTest {

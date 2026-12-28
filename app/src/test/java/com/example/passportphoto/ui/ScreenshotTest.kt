@@ -11,6 +11,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.example.passportphoto.R
 import com.example.passportphoto.model.HeadMeasure
+import com.example.passportphoto.model.INDIA_PASSPORT_ABROAD
+import com.example.passportphoto.model.PhotoSpec
+import com.example.passportphoto.model.Sections
 import com.example.passportphoto.model.US_PASSPORT
 import com.example.passportphoto.processing.EnhanceLevel
 import com.example.passportphoto.processing.analyze
@@ -77,6 +80,37 @@ class ScreenshotTest {
         }
     }
 
+    // Not in the README: the Indian passport's screens, to check its taller, closer framing by eye.
+    @Test fun startIndia() = shoot("india-start") { StartScreen(INDIA_PASSPORT_ABROAD, {}, {}, {}, {}) }
+    @Test fun sizeIndia() = shoot("india-size") { GuidelinesScreen(INDIA_PASSPORT_ABROAD, Sections.SIZE) {} }
+
+    @Test fun reviewIndia() {
+        val spec = INDIA_PASSPORT_ABROAD; val photo = croppedExample(spec)
+        val head = exampleHead.copy(top = spec.ovalTop, chin = spec.chin, eyes = 0.47f)
+        val checks = headChecks(head, spec) + poseChecks(head, spec) +
+            photoChecks(spec, head, photo, fromCamera = true, taken = null, whole = croppedExample(), wholeHead = exampleHead) + analyze(photo, closeUp = spec.closeUp)
+        shoot("india-review") {
+            ReviewScreen(
+                spec = spec, result = photo, checks = checks, busy = false, whiten = false, segFailed = false, segMsg = null,
+                ticked = emptySet(), onTick = { _, _ -> }, manual = spec.manualChecks,
+                onWhiten = {}, onGuide = {}, onBack = {}, onNext = {}, retakeLabel = "Retake", onRetake = {},
+                enhance = false, onEnhance = {}, level = EnhanceLevel.MEDIUM, onLevel = {}, original = null,
+            )
+        }
+    }
+
+    @Test fun saveIndia() {
+        val spec = INDIA_PASSPORT_ABROAD
+        val sheet = renderPrintSheet(croppedExample(spec), spec)
+        shoot("india-save") {
+            SaveScreen(
+                spec = spec, canSave = true, bgFailed = false, saved = emptyMap(), sheet = sheet, fourUp = false,
+                onFourUp = {}, onSaveDigital = {}, onSavePrint = {}, onOpen = {}, onShare = {},
+                onGuide = {}, onBack = {}, onStartOver = {},
+            )
+        }
+    }
+
     /**
      * Where the head sits in croppedExample(). ML Kit can't run in this test, so the face values are typed in for the
      * example photo; the resolution, background, lighting and sharpness checks run on the real pixels.
@@ -85,14 +119,14 @@ class ScreenshotTest {
         top = US_PASSPORT.ovalTop, chin = US_PASSPORT.chin, eyes = EYES_IN_CROP, eyesOpen = 0.95f, smiling = 0.05f,
     )
 
-    /** The AI-generated example photo, cropped so the hair and chin land where the US passport rules want them. */
-    private fun croppedExample(): Bitmap {
+    /** The AI-generated example photo, cropped so the hair and chin land where the document's rules want them. */
+    private fun croppedExample(spec: PhotoSpec = US_PASSPORT): Bitmap {
         val photo = BitmapFactory.decodeResource(compose.activity.resources, R.drawable.example_photo)
-        val size = 1000
-        val k = (US_PASSPORT.chin - US_PASSPORT.ovalTop) * size / ((PHOTO_CHIN - PHOTO_TOP) * photo.height)
+        val size = 1000; val width = (size * spec.aspect).toInt()
+        val k = (spec.chin - spec.ovalTop) * size / ((PHOTO_CHIN - PHOTO_TOP) * photo.height)
         val w = photo.width * k; val h = photo.height * k
-        val left = size / 2f - PHOTO_CENTER_X * w; val top = US_PASSPORT.chin * size - PHOTO_CHIN * h
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val left = width / 2f - PHOTO_CENTER_X * w; val top = spec.chin * size - PHOTO_CHIN * h
+        val out = Bitmap.createBitmap(width, size, Bitmap.Config.ARGB_8888)
         Canvas(out).apply {
             drawColor(Color.WHITE)
             drawBitmap(photo, null, RectF(left, top, left + w, top + h), Paint(Paint.FILTER_BITMAP_FLAG))

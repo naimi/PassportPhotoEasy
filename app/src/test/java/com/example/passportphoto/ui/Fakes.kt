@@ -39,7 +39,7 @@ class FakePhotoProcessor : PhotoProcessor {
         return FinalCrop(testPhoto(), null, shadowsLifted, turned)
     }
     override fun plainCrop(input: CropInput) = plain
-    override fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?) = checks
+    override fun analyze(result: Bitmap, plain: Bitmap, cheekDiff: Float?, closeUp: Boolean) = checks
     override fun renderPrintSheet(photo: Bitmap, spec: PhotoSpec, fourUp: Boolean) = photo
 }
 
@@ -51,6 +51,7 @@ class FakeImageRepository : ImageRepository {
     var saveFails = false
     var saveGate: CompletableDeferred<Unit>? = null      // set to hold savePhoto until completed
     val digitalSaves = mutableListOf<DigitalExport>()
+    val digitalPhotos = mutableListOf<Bitmap>()
     val printSaves = mutableListOf<Int>()                // copies per sheet
 
     override suspend fun decode(uri: Uri): Bitmap {
@@ -61,7 +62,7 @@ class FakeImageRepository : ImageRepository {
     override suspend fun photoDate(uri: Uri) = 7L
     override suspend fun saveShot(jpeg: ByteArray, rotation: Int): Uri? { shots += jpeg to rotation; return if (shotFails) null else Uri.EMPTY }
     override suspend fun savePhoto(photo: Bitmap, export: DigitalExport): SavedImage? {
-        digitalSaves += export
+        digitalSaves += export; digitalPhotos += photo
         saveGate?.await()
         return image()
     }

@@ -353,8 +353,9 @@ class PhotoViewModel @Inject constructor(
         // side-lighting warning into a note that the photo was edited. Otherwise the original's result stands.
         val evened0 = enhance && fc.shadowsLifted && (m?.cheekDiff ?: 1f) < 0.15f
         val photo = state.value
+        val whole = fullMeasure?.takeIf { it.first === input.source }?.second
         val base = headChecks(m, spec, input.crop.zoom <= 1.01f, input.crop.offset.y >= -1f) + poseChecks(m, spec) +
-            photoChecks(spec, m, plain, photo.fromCamera, photo.takenAt) + withContext(dispatcher) { processor.analyze(c, plain, cheeks) }
+            photoChecks(spec, m, plain, photo.fromCamera, photo.takenAt, input.source, whole) + withContext(dispatcher) { processor.analyze(c, plain, cheeks, spec.closeUp) }
         // Only counts if the original photo actually had a side-lighting warning to replace.
         val evened = evened0 && base.any { it.title.startsWith(SIDE_LIGHT) }
         val all = base +

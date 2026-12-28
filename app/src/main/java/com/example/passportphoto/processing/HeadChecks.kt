@@ -138,6 +138,10 @@ fun headChecks(m: HeadMeasure?, spec: PhotoSpec, zoomedOut: Boolean = false, atT
     val out = mutableListOf<Check>()
     val pct = (m.head * 100).roundToInt()
     val lo = (spec.headMin * 100).roundToInt(); val hi = (spec.headMax * 100).roundToInt()
+    // "Close to the limit" is normally the last 2% inside it. A range as narrow as India's 80–85% has no room for that, and
+    // the measurement can be a little off, so there it's the first 2% outside.
+    val slack = if (spec.headStrict && hi - lo < 10) 2 else 0
+    val close = if (slack > 0) pct < lo || pct > hi else pct <= lo + 2 || pct >= hi - 2
     out += when {
         // Dragging down to show the hair only helps if the eyes can drop a little and still be high enough.
         m.top <= 0.005f -> Check(Status.FIX, "Top of head is cut off",
@@ -145,9 +149,9 @@ fun headChecks(m: HeadMeasure?, spec: PhotoSpec, zoomedOut: Boolean = false, atT
             else if (!atTop && (!spec.eyeCheck || m.eyesFromBottom > spec.eyeMin + 0.03f)) "Drag the photo down." else farther, size)
         pct < lo && !spec.headStrict -> Check(Status.CHECK, "Head may be too small ($pct%)", "Typically ${spec.headLabel}; check your form. Pinch to zoom in.", size)
         pct > hi && !spec.headStrict -> Check(Status.CHECK, "Head may be too large ($pct%)", "Typically ${spec.headLabel}; check your form. $shrink", size)
-        pct < lo -> Check(Status.FIX, "Head too small ($pct%)", "Needs ${spec.headLabel}. Pinch to zoom in.", size)
-        pct > hi -> Check(Status.FIX, "Head too large ($pct%)", "Needs ${spec.headLabel}. $shrink", size)
-        pct <= lo + 2 || pct >= hi - 2 -> Check(Status.CHECK, "Head size $pct%: close to the limit", "Needs ${spec.headLabel}. Aim for the middle of the oval.", size)
+        pct < lo - slack -> Check(Status.FIX, "Head too small ($pct%)", "Needs ${spec.headLabel}. Pinch to zoom in.", size)
+        pct > hi + slack -> Check(Status.FIX, "Head too large ($pct%)", "Needs ${spec.headLabel}. $shrink", size)
+        close -> Check(Status.CHECK, "Head size $pct%: close to the limit", "Needs ${spec.headLabel}. Aim for the middle of the oval.", size)
         else -> Check(Status.PASS, "Head size $pct%", "Needs ${spec.headLabel}, chin to top of hair.", size)
     }
     if (!spec.eyeCheck) return out

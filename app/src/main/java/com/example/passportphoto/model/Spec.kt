@@ -21,9 +21,10 @@ data class Look(
 
 /**
  * One digital file the Save screen offers. The photo is scaled so its long side is `longSide` px, then saved as a
- * JPEG at the highest quality that stays under `maxKb` (null = no limit).
+ * JPEG at the highest quality that stays under `maxKb` (null = no limit). `width` is set for a tall photo that must be
+ * exactly `width` × `longSide` px, so rounding in the crop can't make it a pixel off.
  */
-data class DigitalExport(val label: String, val note: String, val longSide: Int, val maxKb: Int? = null)
+data class DigitalExport(val label: String, val note: String, val longSide: Int, val maxKb: Int? = null, val width: Int? = null)
 
 data class GuideCard(val good: Boolean, val title: String, val look: Look = Look())
 
@@ -65,6 +66,7 @@ data class PhotoSpec(
     val guide: List<GuideSection>,
 ) {
     val aspect get() = widthMm / heightMm
+    val closeUp get() = headMin >= 0.75f   // the head fills the photo, so hair often reaches both sides
     val topHigh get() = chin - headMax   // top of hair for the biggest allowed head
     val topLow get() = chin - headMin    // top of hair for the smallest allowed head
     val ovalTop get() = (topHigh + topLow) / 2f
@@ -159,31 +161,36 @@ val US_PASSPORT = PhotoSpec(
 )
 
 // Indian passport applied for abroad, through an Indian mission or VFS (e.g. VFS USA).
-// Source: VFS USA "Checklist – Fresh Passport" PDF (photo specifications section), checked Dec 2026:
-//   2 identical photos, 51 × 51 mm (2 × 2 in), preferably white background, taken within 6 months, shoulders visible,
-//   no glasses, no flash reflection, coloured shirt to stand out from the white background, good light on the face.
+// Print: VFS USA "Adult checklist – Re-issue of passport" PDF, May 2026, checked Dec 2026: 2 identical photos, 35 × 45 mm,
+//   white background, taken within 6 months, shoulders visible, no glasses, no flash reflection, coloured shirt to stand
+//   out from the white background, good light on the face, ICAO compliant. The photo must also be uploaded.
+//   (Its "Checklist – Fresh Passport" PDF still said 51 × 51 mm in Dec 2026; it doesn't mention the upload.)
+// Digital: "Guidelines for ICAO Compliant Photographs for Passport Applications" PDF, linked from the Embassy of India in
+//   Washington (indianembassyusa.gov.in), checked Dec 2026: 630 × 810 px (the same shape as 35 × 45 mm), face 80–85% of the
+//   photo, white background, unaltered by software, mouth closed. "Face" is chin to top of hair, as a share of the height:
+//   the approved adult samples in the Embassy of India, Berlin copy and in Passport Seva's guide for minors measure about
+//   75–83% that way, with 1–4% above the hair. It gives no file size limit; 250 KB is what third-party guides report.
 // Embassy of India, Buenos Aires photo guidelines (2014 PDF): neutral expression, eyes open, no hair over the face,
 //   head coverings must not hide the face, no photos from ordinary printers.
-// NOT CONFIRMED: head size. The checklist gives none and the embassy page contradicts itself ("face 70–80% of the
-//   photo, or one inch"). We reuse the US 50–69% / 56–69% ranges, which put a ~1 inch face in the frame.
-// Applications made inside India (Passport Seva) may use a different, non-square size; not supported yet.
+// Eye height isn't stated, so it isn't checked; the range is only used to draw the example.
 val INDIA_PASSPORT_ABROAD = PhotoSpec(
     name = "Indian passport",
     country = "India", flag = "🇮🇳", shortName = "Passport",
-    forWhat = "Applied for from outside India",
+    forWhat = "For applying from abroad",
     keyRules = "Neutral face · coloured top · no glasses",
     smileAllowed = false,
-    whiteBgNote = "Altered photos can be rejected, and Indian missions haven’t said whether background replacement is " +
-        "allowed. A real white wall is the safest choice.",
+    whiteBgNote = "India’s photo guidelines say photos must not be altered by software, so a replaced background may be " +
+        "rejected. A real white wall is the safest choice.",
     digital = listOf(
-        DigitalExport("Passport online application", "Square JPEG, 1200 × 1200 px. Check the website’s file size limit.", 1200),
+        DigitalExport("Passport online application", "For the online application: JPEG, 630 × 810 px.", 810, maxKb = 250, width = 630),
     ),
-    sizeLabel = "2 in",
+    sizeText = "35 × 45 mm (1.38 × 1.77 in)",
+    sizeLabel = "35 mm", heightLabel = "45 mm", widthMm = 35f, heightMm = 45f,
     summary = "White background · coloured top · no glasses",
-    headMin = 0.50f, headMax = 0.69f,
-    eyeMin = 0.56f, eyeMax = 0.69f,
-    chin = 0.70f,
-    pixelMin = 600, pixelMax = 1200,
+    headMin = 0.80f, headMax = 0.85f,
+    eyeMin = 0.46f, eyeMax = 0.59f, eyeCheck = false,
+    chin = 0.86f,
+    pixelMin = 810, pixelMax = 1200,
     manualChecks = listOf(
         "No glasses, and no flash reflection",
     ),
@@ -233,16 +240,16 @@ val INDIA_PASSPORT_ABROAD = PhotoSpec(
         GuideSection(
             Sections.SIZE, "Size and position", showDiagram = true,
             notes = listOf(
-                "Photo: 51 × 51 mm (2 × 2 in).",
-                "Head and shoulders visible, face centred.",
-                "Head size isn't stated in the checklist. The app uses the same range as US photos, which most 2 × 2 in photos meet.",
+                "Printed photo: 35 × 45 mm. Digital photo: 630 × 810 px. They're the same shape, so one photo works for both.",
+                "Face: 80–85% of the photo's height, from chin to top of hair.",
+                "Top of the shoulders visible, face centred.",
             ),
         ),
         GuideSection(
             Sections.PRINTING, "Printing",
             notes = listOf(
                 "You need 2 identical photos: one goes on the application form, one on the change-of-appearance form.",
-                "Save the 2-photo print and order it as a regular 4×6 photo at a pharmacy or photo kiosk, then cut along the marks.",
+                "Save the 4×6 print and order it as a regular 4×6 photo at a pharmacy or photo kiosk, then cut along the lines.",
                 "Don't print photos on an ordinary home printer. Use photo paper.",
                 "Don't staple the photos.",
             ),

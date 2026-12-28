@@ -57,7 +57,8 @@ class DigitalFile(val bytes: ByteArray, val width: Int, val height: Int) { val k
  */
 fun encodeDigital(c: Bitmap, ex: DigitalExport): DigitalFile? {
     val k = ex.longSide.toFloat() / max(c.width, c.height)
-    val w = (c.width * k).roundToInt(); val h = (c.height * k).roundToInt()
+    val w = ex.width ?: (c.width * k).roundToInt()
+    val h = if (ex.width != null) ex.longSide else (c.height * k).roundToInt()
     val b = if (w == c.width && h == c.height) c else Bitmap.createScaledBitmap(c, w, h, true)
     val limit = ex.maxKb?.let { it * 1000 * 95 / 100 }
     var q = 95
