@@ -4,9 +4,9 @@ An Android app for taking a passport or visa photo at home. It guides you while 
 official size, and saves it ready to upload or print.
 
 <p>
-  <img src="docs/screenshots/choose.png" width="250" alt="Choose screen: pick the document the photo is for">
   <img src="docs/screenshots/take-photo.png" width="250" alt="Take photo screen: diagram of the required size and head position">
-  <img src="docs/screenshots/guidelines.png" width="250" alt="Photo guidelines: illustrated do's and don'ts">
+  <img src="docs/screenshots/review.png" width="250" alt="Review screen: the cropped photo and the results of the automatic checks">
+  <img src="docs/screenshots/save.png" width="250" alt="Save screen: digital files and a 4 × 6 print sheet">
 </p>
 
 ## Features
